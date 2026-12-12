@@ -196,6 +196,60 @@ class SchedulerTests(unittest.TestCase):
         self.assertIn("run.completed", event_types)
         self.assertIsNotNone(self.repository.get_checkpoint_for_run(run.id))
 
+    def _wait_for_completion(self, scheduler, run):
+        deadline = time.monotonic() + 5
+        while scheduler.is_run_pending(run.id) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.repository.get_run(run.id).status, "completed")
+
+    def test_message_failure_rolls_back_run_and_admission_key(self):
+        factory = _FakeFactory()
+        scheduler = RunScheduler(self.repository, factory)
+        try:
+            with patch.object(self.repository, "create_message", side_effect=RuntimeError("disk")):
+                with self.assertRaisesRegex(RuntimeError, "disk"):
+                    scheduler.submit(self.conversation.id, "hello", admission_key="rollback")
+            self.assertIsNone(self.repository.get_run(scheduler.submission_run_id("rollback")))
+            retry = scheduler.submit(self.conversation.id, "hello", admission_key="rollback")
+            self._wait_for_completion(scheduler, retry)
+            self.assertEqual(len(factory.prompt_modes), 1)
+        finally:
+            scheduler.stop()
+
+    def test_publish_failure_does_not_leave_active_or_repeat_run(self):
+        factory = _FakeFactory()
+        scheduler = RunScheduler(self.repository, factory)
+        try:
+            with patch.object(EventEmitter, "emit", side_effect=RuntimeError("disk")):
+                with self.assertRaisesRegex(RuntimeError, "disk"):
+                    scheduler.submit(self.conversation.id, "hello", admission_key="dispatch")
+            retry = scheduler.submit(self.conversation.id, "hello", admission_key="dispatch")
+            self.assertEqual(retry.status, "failed")
+            self.assertFalse(scheduler.is_run_pending(retry.id))
+            self.assertEqual(factory.prompt_modes, [])
+        finally:
+            scheduler.stop()
+
+    def test_restarted_scheduler_does_not_rerun_accepted_request(self):
+        factory = _FakeFactory()
+        scheduler = RunScheduler(self.repository, factory)
+        try:
+            first = scheduler.submit(self.conversation.id, "hello", admission_key="persist")
+            self._wait_for_completion(scheduler, first)
+        finally:
+            scheduler.stop()
+        self.repository.close()
+        self.repository = SQLiteRepository(Path(self.tempdir.name) / "state.db")
+        restarted = RunScheduler(self.repository, factory)
+        try:
+            retry = restarted.submit(self.conversation.id, "hello", admission_key="persist")
+            self.assertEqual(retry.id, first.id)
+            self.assertEqual(retry.status, "completed")
+            self.assertFalse(restarted.is_run_pending(retry.id))
+            self.assertEqual(len(factory.prompt_modes), 1)
+        finally:
+            restarted.stop()
+
     def test_read_only_is_snapshotted_independently_of_agent_profile(self):
         factory = _FakeFactory()
         scheduler = RunScheduler(self.repository, factory)
