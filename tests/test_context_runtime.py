@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from codeagent import Agent, AgentConfig, ModelResponse, RecoveryConfig, RecoveryRuntime, ToolDefinition, ToolRegistry
 from codeagent.context import ContextCompactionError, ContextConfig, ContextManager, RuntimeState
-from codeagent.context.budget import RequestBudgetError
+from codeagent.context.budget import RequestBudgetError, inspect_request
 from codeagent.context.projection import TOOL_VIEW_MARKER
 from codeagent.events import TokenUsage
 from codeagent.messages import ToolUse, validate_tool_history
@@ -325,6 +325,25 @@ class ContextRuntimeTests(unittest.TestCase):
         self.assertEqual(manager.state.cache_hit_tokens, 70)
         self.assertEqual(manager.state.cache_miss_tokens, 260)
         self.assertFalse(manager.state.latest_request_estimated)
+
+    def test_only_observed_usage_calibrates_the_final_request(self):
+        def reply(**request):
+            raw = inspect_request(**request).raw_estimated_prompt_tokens
+            return _text(usage=TokenUsage(
+                input_tokens=1, cache_read_input_tokens=raw // 2 - 1,
+                estimated=estimated, available=available,
+            ))
+
+        for estimated, available in ((False, True), (True, True), (False, False)):
+            with self.subTest(estimated=estimated, available=available):
+                client, manager = ScriptedContextClient(), self.manager()
+                manager.state.estimate_ratio = 0.6
+                agent = self.agent(client, manager=manager)
+                with patch.object(client, "create_message", side_effect=reply):
+                    self.assertEqual(agent.run("inspect " * 500).final_text, "done")
+                observed = available and not estimated
+                self.assertEqual(manager.state.estimate_samples, int(observed))
+                self.assertAlmostEqual(manager.state.estimate_ratio, 0.55 if observed else 0.6, delta=0.001)
 
     def test_missing_usage_does_not_replace_last_valid_measurement_with_zero(self):
         usage = TokenUsage(input_tokens=120, output_tokens=3)

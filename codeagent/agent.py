@@ -747,6 +747,10 @@ class Agent:
             state.cache_miss_tokens += usage.input_tokens + usage.cache_creation_input_tokens
             state.latest_request_model = kwargs["model"]
             state.latest_request_estimated = usage.estimated
+            calibrate = getattr(self.context, "update_estimate_calibration", None)
+            if not usage.estimated and callable(calibrate):
+                # Include cache reads and writes in the observed prompt size.
+                calibrate(usage.prompt_input_tokens)
         return response
 
     def _sync_permission_reminder(self, canonical: list[Message], *,

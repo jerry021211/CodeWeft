@@ -221,6 +221,22 @@ class ContextLimitsIntegrationTests(unittest.TestCase):
         self.assertEqual(manager.last_compaction["status"], "failed")
         self.assertGreater(manager.state.summary_retry_after_epoch, 0)
 
+    def test_calibrated_compaction_compares_both_views_on_the_same_scale(self):
+        manager, client = self.manager(), CapturingClient()
+        manager.state.estimate_ratio = 0.5
+        request = dict(model="main", system="", messages=_rounds(), tools=[], max_tokens=1000)
+        before = inspect_request(**request, ratio=manager.state.estimate_ratio)
+        sent = manager.prepare_before_model_call(
+            **request, client=client,
+            model_window={"context_window_tokens": before.estimated_total_tokens + 30},
+        )
+        after = inspect_request(**{**request, "messages": sent}, ratio=manager.state.estimate_ratio)
+        self.assertEqual(manager.last_compaction["status"], "written")
+        self.assertEqual(manager.state.summary_retry_after_epoch, 0)
+        self.assertLess(after.estimated_prompt_tokens, before.estimated_prompt_tokens)
+        self.assertGreater(after.raw_estimated_prompt_tokens, before.estimated_prompt_tokens)
+        self.assertEqual(manager.state.estimate_prompt_tokens, after.raw_estimated_prompt_tokens)
+
     def test_repeated_prepare_with_no_new_fold_does_not_open_summary_client(self):
         history, manager, client = _rounds(), self.manager(), CapturingClient()
         first = manager.force_compact(history, client=client)

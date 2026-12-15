@@ -9,6 +9,7 @@ does not guarantee that the provider accepts the request.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -28,6 +29,14 @@ class RequestBudget:
     media_payload_chars: int = 0
     estimation_method: str = "utf8_bytes_div_2_plus_media_reserve"
     token_count_is_estimate: bool = True
+    # Retain the unscaled estimate for comparison with provider usage.
+    raw_estimated_prompt_tokens: int = 0
+    estimation_ratio: float = 1.0
+
+    def __post_init__(self) -> None:
+        # A budget assembled by hand without a raw measurement is already raw.
+        if self.raw_estimated_prompt_tokens <= 0:
+            object.__setattr__(self, "raw_estimated_prompt_tokens", self.estimated_prompt_tokens)
 
     def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "text_request_chars": self.text_request_chars}
@@ -111,19 +120,24 @@ def inspect_request(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     max_tokens: int | None = None,
+    ratio: float = 1.0,
 ) -> RequestBudget:
     """Inspect all request fields without truncating or changing any input.
 
     Counting UTF-8 bytes at two bytes per estimated token avoids the substantial
-    undercount of a four-characters-per-token rule for CJK and emoji. Each media
-    block additionally reserves tokens for content that JSON cannot describe,
-    such as a remote image. This is a heuristic, not a model-specific tokenizer
-    or a reliable upper bound for arbitrary multipage documents/video.
+    undercount of a four-characters-per-token rule for CJK and emoji. The
+    optional ratio scales the prompt estimate while leaving the serialized
+    request, character counts and output reservation unchanged.
+
+    Each media block additionally reserves tokens for content that JSON cannot
+    describe, such as a remote image. This is a heuristic, not a model-specific
+    tokenizer or a reliable upper bound for arbitrary multipage documents/video.
     An omitted max_tokens leaves output reservation unknown (reported as zero),
     rather than treating a summary's character budget as a token reservation.
     """
     if max_tokens is not None:
         _nonnegative_integer("max_tokens", max_tokens)
+    ratio = _validated_ratio(ratio)
     request = {
         "model": model,
         "system": system,
@@ -144,8 +158,9 @@ def inspect_request(
     # size observable, but apply text budgets to the non-binary representation.
     text_serialized = json.dumps(_without_media_data(normalized), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     media_payload_chars = len(serialized) - len(text_serialized)
-    estimated_prompt = (len(text_serialized.encode("utf-8")) + 1) // 2
-    estimated_prompt += media_count * _MEDIA_RESERVE_TOKENS
+    raw_prompt = (len(text_serialized.encode("utf-8")) + 1) // 2
+    raw_prompt += media_count * _MEDIA_RESERVE_TOKENS
+    estimated_prompt = _scaled_estimate(raw_prompt, ratio)
     return RequestBudget(
         request_chars=len(serialized),
         estimated_prompt_tokens=estimated_prompt,
@@ -153,7 +168,26 @@ def inspect_request(
         estimated_total_tokens=estimated_prompt + (max_tokens or 0),
         multimodal_blocks=media_count,
         media_payload_chars=media_payload_chars,
+        raw_estimated_prompt_tokens=raw_prompt,
+        estimation_ratio=ratio,
     )
+
+
+def _validated_ratio(ratio: float) -> float:
+    """Reject values that cannot represent an observed estimate correction."""
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
+        raise ValueError("estimate ratio must be a number")
+    value = float(ratio)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("estimate ratio must be a positive finite number")
+    return value
+
+
+def _scaled_estimate(raw: int, ratio: float) -> int:
+    """Apply the correction with a one-token minimum for nonempty requests."""
+    if ratio == 1.0 or raw <= 0:
+        return raw
+    return max(1, round(raw * ratio))
 
 
 def enforce_request(
@@ -166,6 +200,7 @@ def enforce_request(
     max_request_chars: int | None = None,
     context_window_tokens: int | None = None,
     safety_margin_tokens: int = 0,
+    ratio: float = 1.0,
 ) -> RequestBudget:
     """Reject oversized requests; zero/None disables the respective limit.
 
@@ -175,6 +210,7 @@ def enforce_request(
     """
     budget = inspect_request(
         model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens,
+        ratio=ratio,
     )
     return validate_budget(budget, max_request_chars=max_request_chars,
                            context_window_tokens=context_window_tokens,

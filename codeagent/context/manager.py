@@ -36,6 +36,16 @@ from codeagent.tools.output_limits import (BATCH_CHARS, RESULT_METADATA_CHARS, D
 from codeagent.tools.output_pages import page, facts, allocate, text_page, json_page
 from codeagent.context.output_archive import archive_text, log_page
 
+# Limit the effect of outliers on subsequent prompt budgets.
+ESTIMATE_RATIO_MIN = 0.4
+ESTIMATE_RATIO_MAX = 1.5
+ESTIMATE_RATIO_WARMUP_SAMPLES = 3
+ESTIMATE_RATIO_WEIGHT_WARMUP = 0.5
+ESTIMATE_RATIO_WEIGHT_STEADY = 0.25
+ESTIMATE_SAMPLE_MIN = 0.2
+ESTIMATE_SAMPLE_MAX = 2.0
+
+
 class ContextCompactionError(RuntimeError):
     """Raised when a required context checkpoint cannot be generated."""
 
@@ -200,6 +210,22 @@ class ContextManager:
             return False
         return budget.estimated_prompt_tokens >= (window - budget.output_reserve_tokens) * COMPACT_RATIO
 
+    def update_estimate_calibration(self, actual_prompt_tokens: int) -> None:
+        """Update the moving average of observed tokens per raw estimated token."""
+        raw = self.state.estimate_prompt_tokens
+        if raw <= 0 or actual_prompt_tokens <= 0:
+            return
+        sample = actual_prompt_tokens / raw
+        if not ESTIMATE_SAMPLE_MIN <= sample <= ESTIMATE_SAMPLE_MAX:
+            return
+        state = self.state
+        weight = (ESTIMATE_RATIO_WEIGHT_WARMUP
+                  if state.estimate_samples < ESTIMATE_RATIO_WARMUP_SAMPLES
+                  else ESTIMATE_RATIO_WEIGHT_STEADY)
+        combined = (1 - weight) * state.estimate_ratio + weight * sample
+        state.estimate_ratio = min(ESTIMATE_RATIO_MAX, max(ESTIMATE_RATIO_MIN, combined))
+        state.estimate_samples += 1
+
     def prepare_before_model_call(
         self,
         messages: list[Message],
@@ -213,9 +239,15 @@ class ContextManager:
         model_window: dict[str, Any] | None = None,
         cache_capabilities: dict[str, Any] | None = None,
     ) -> list[Message]:
+        # A rejected preflight must not leave a previous request's sample available.
+        self.state.estimate_prompt_tokens = 0
         projected = self.project_messages(messages)
         params = dict(model=model, system=system, messages=projected, tools=tools or [], max_tokens=max_tokens)
-        budget = inspect_request(**params)
+        # One calibrated ratio is used for every measurement in this call, so the
+        # pressure test, the irreducible check and the final validation all judge
+        # the same request consistently.
+        ratio = self.state.estimate_ratio
+        budget = inspect_request(**params, ratio=ratio)
         # Production clients use discovery exclusively, including when unknown.
         # Keep explicit limits for SDK clients that do not implement discovery.
         window = model_window["context_window_tokens"] if model_window is not None else self.config.window_for_model(model)
@@ -239,14 +271,14 @@ class ContextManager:
         cleanup_boundary = boundary_due and (hard_pressure or pressure(budget))
         if cleanup_boundary:
             # Only inspect the irreducible portion when it could block compaction.
-            enforce_request(**{**params, "messages": []}, context_window_tokens=window)
+            enforce_request(**{**params, "messages": []}, context_window_tokens=window, ratio=ratio)
             cleaned = self.project_messages(messages, clean_tools=True)
             if cleaned is not projected:
                 if cleaned != projected:
                     self._generation_reason = "tool_cleanup_boundary"
                 projected = cleaned
                 params["messages"] = projected
-                budget = inspect_request(**params)
+                budget = inspect_request(**params, ratio=ratio)
         summary_started = False
         summaries_written = 0
         for _ in range(3):
@@ -268,7 +300,7 @@ class ContextManager:
             summaries_written += 1
             projected = self.project_messages(messages, clean_tools=True)
             params["messages"] = projected
-            budget = inspect_request(**params)
+            budget = inspect_request(**params, ratio=ratio)
             if not self._eligible_cuts(messages):
                 break
         if cleanup_boundary and cache_friendly:
@@ -292,7 +324,9 @@ class ContextManager:
             "effective_soft_request_chars": None,
             "effective_soft_prompt_tokens": usable_input * COMPACT_RATIO if window else None,
             "context_window_tokens": window,
-            "context_window_source": model_window["context_window_source"] if model_window is not None else "configuration",
+            "context_window_source": (
+                model_window.get("context_window_source", "unknown") if model_window is not None else "configuration"
+            ),
             "context_window_reason": model_window.get("context_window_reason") if model_window is not None else None,
             "context_window_model": model_window.get("context_window_model") if model_window is not None else model,
             "near_context_ratio": COMPACT_RATIO,
@@ -314,6 +348,8 @@ class ContextManager:
                     "last_compaction": self.last_compaction,
                 })
             raise
+        # Only the final admitted projection can be paired with provider usage.
+        self.state.estimate_prompt_tokens = budget.raw_estimated_prompt_tokens
         if event_emitter is not None:
             event_emitter.emit("context.request_projected", {
                 **telemetry, **budget.to_dict(),
@@ -658,7 +694,10 @@ class ContextManager:
                 candidate_view = ContextManager(config=self.config, state=candidate_state).project_messages(
                     messages, clean_tools=request is not None,
                 )
-                after_budget = inspect_request(**{**before, "messages": candidate_view})
+                # Compare both views with the same estimator, including after calibration.
+                after_budget = inspect_request(
+                    **{**before, "messages": candidate_view}, ratio=before_budget.estimation_ratio,
+                )
                 saved = before_budget.text_request_chars - after_budget.text_request_chars
                 if (saved < required_savings
                         or after_budget.estimated_prompt_tokens >= before_budget.estimated_prompt_tokens):

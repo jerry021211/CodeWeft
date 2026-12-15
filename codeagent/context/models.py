@@ -131,8 +131,15 @@ class ContextConfig:
         return self.model_context_windows.get(model, self.context_window_tokens)
 
 
+class _PendingRequest:
+    """Keep in-flight measurements out of dataclass fields and saved checkpoints."""
+
+    __slots__ = ("estimate_prompt_tokens",)
+    estimate_prompt_tokens: int
+
+
 @dataclass(slots=True)
-class RuntimeState:
+class RuntimeState(_PendingRequest):
     user_goal: str = ""
     history_generation: int = 0
     tool_schema_hash: str = ""
@@ -177,6 +184,12 @@ class RuntimeState:
     test_results: list[str] = field(default_factory=list)
     important_notes: list[str] = field(default_factory=list)
     transcripts: list[str] = field(default_factory=list)
+    # Only completed observations contribute to the checkpointed moving average.
+    estimate_ratio: float = 1.0
+    estimate_samples: int = 0
+
+    def __post_init__(self) -> None:
+        self.estimate_prompt_tokens = 0
 
     def set_user_goal(self, prompt: str) -> None:
         if prompt.strip():
