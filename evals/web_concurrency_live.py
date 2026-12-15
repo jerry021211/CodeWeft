@@ -84,7 +84,7 @@ async def main():
     subprocess.run(["git", "init", "--quiet", str(workspace)], check=True, capture_output=True)
     env = replace(env, data_dir=root / "runtime", web_max_concurrent_runs=args.workers,
                   max_tokens=args.max_tokens, stream=True, enable_skills=False,
-                  mcp_config_path=root / "no-mcp.json", team_runtime_enabled=False,
+                  mcp_config_path=root / "no-mcp.json",
                   memory_config=replace(env.memory_config, enabled=False),
                   embedding_config=replace(env.embedding_config, enabled=False),
                   lsp_config=replace(env.lsp_config, enabled=False),

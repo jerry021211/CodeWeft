@@ -65,7 +65,7 @@ def _environment(case: Path):
             compact_threshold_chars=300000, max_request_chars=600000),
         memory_config=MemoryConfig(enabled=False, auto_extract=False),
         recovery_config=RecoveryConfig(max_retries=0, side_query_max_retries=0, sleep_enabled=False),
-        data_dir=case / "runtime", mcp_config_path=case / "disabled-mcp.json", team_runtime_enabled=False)
+        data_dir=case / "runtime", mcp_config_path=case / "disabled-mcp.json")
 
 
 def execute(case: Path, phase: str) -> dict:

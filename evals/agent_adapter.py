@@ -168,7 +168,7 @@ def build_agent(profile: dict, workspace: Path, trial: Path, repository, emitter
         loop_guard_config=LoopGuardConfig(max_total_tokens=profile.get("max_total_tokens", 300_000)),
         context_config=ContextConfig(**{**profile.get("context", {}), "summarization_model": profile["summary_model"]}),
         recovery_config=RecoveryConfig(max_retries=1, side_query_max_retries=0, max_continuations=0, escalated_max_tokens=profile["max_tokens"], fallback_model=""),
-        data_dir=trial / "runtime", mcp_config_path=trial / "disabled-mcp.json", team_runtime_enabled=False,
+        data_dir=trial / "runtime", mcp_config_path=trial / "disabled-mcp.json",
     )
     factory = WebAgentFactory(env, workspace, repository, data_paths=RuntimeDataPaths(trial / "runtime"))
     agent = factory.create(event_emitter=emitter, cancellation=cancellation, permission_broker=broker)

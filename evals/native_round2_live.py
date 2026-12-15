@@ -39,7 +39,7 @@ def main():
     report = dict(model=env.model_id, cases=[])
     print(f'Results: {root}\nModel: {env.model_id}', flush=True)
     env = replace(env, data_dir=root / 'runtime', max_tokens=4096, enable_skills=False,
-        mcp_config_path=root / 'no-mcp.json', team_runtime_enabled=False,
+        mcp_config_path=root / 'no-mcp.json',
         memory_config=replace(env.memory_config, enabled=False),
         embedding_config=replace(env.embedding_config, enabled=False),
         lsp_config=replace(env.lsp_config, enabled=False),

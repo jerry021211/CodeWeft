@@ -210,8 +210,8 @@ def prepare_manual(output: Path) -> dict:
     root.mkdir(parents=True, exist_ok=False)
     repository = Path(__file__).resolve().parents[2]
     profile = {
-        "ENABLE_MEMORY": "false", "ENABLE_SKILLS": "false", "TEAM_RUNTIME_ENABLED": "false",
-        "TEAM_WRITE_ENABLED": "false", "MAX_ITERATIONS": "12", "CONTEXT_COMPACT_MODE": "model",
+        "ENABLE_MEMORY": "false", "ENABLE_SKILLS": "false",
+        "MAX_ITERATIONS": "12", "CONTEXT_COMPACT_MODE": "model",
         "CONTEXT_RECENCY_MESSAGES": "2", "CONTEXT_RECENCY_ROUNDS": "2",
         "CONTEXT_MIN_FOLD_MESSAGES": "4", "CONTEXT_COMPACT_THRESHOLD_CHARS": "300000",
         "CONTEXT_MAX_REQUEST_CHARS": "600000", "CONTEXT_SUMMARY_MAX_CHARS": "4000",
