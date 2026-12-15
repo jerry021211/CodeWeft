@@ -364,7 +364,6 @@ class IntelligenceTests(unittest.TestCase):
         from codeagent.events import EventEmitter, ExecutionContext
         from codeagent.memory import MemoryConfig
         from codeagent.permissions import WaitingPermissionBroker
-        from codeagent.prompts import PromptMode
         from codeagent.runtime import CancellationToken
         from codeagent.web.factory import WebAgentFactory
         from codeagent.web.storage import SQLiteRepository
@@ -391,10 +390,10 @@ class IntelligenceTests(unittest.TestCase):
         (worktree / 'a.py').write_text('def branch_only():\n    return 2\n')
         with patch.object(EnvironmentConfig, 'create_anthropic_client', return_value=object()):
             normal = factory.create(**kwargs)
-            planner = factory.create(**kwargs, root_prompt_mode=PromptMode.TEAM_PLANNER)
+            planner = factory.create(**kwargs, plan_mode=True)
             isolated = factory.for_workspace(worktree).create(**kwargs)
         self.assertIn('search_code', planner.tools)
-        self.assertIn('lsp', planner.tools)
+        self.assertNotIn('lsp', planner.tools)
         self.assertNotIn('write_file', planner.tools)
         for agent, workspace in ((normal, self.root), (isolated, worktree)):
             sub_tools = agent._subagent_environment()[0]
@@ -406,33 +405,6 @@ class IntelligenceTests(unittest.TestCase):
         self.assertNotEqual(parent_search.service.index.directory, isolated_search.service.index.directory)
         self.assertNotIn('branch_only', [r['symbol'] for r in json.loads(parent_search.run('branch_only'))['results']])
         self.assertEqual(json.loads(isolated_search.run('branch_only'))['results'][0]['symbol'], 'branch_only')
-
-    def test_team_wrapper_preserves_edit_facts_and_diagnostic_feedback(self):
-        from types import SimpleNamespace
-        from codeagent.legacy.teams.tool_gate import TeamToolExecutionGate
-        from codeagent.hooks.code_intelligence import CodeIntelligenceFeedback
-        from codeagent.messages import ToolUse
-        from codeagent.legacy.teams.models import TaskAttemptState
-        self.write('x.py', 'okay = 1\n')
-        attempt = SimpleNamespace(state=TaskAttemptState.RUNNING, write_enabled=True)
-        binding = SimpleNamespace(id='binding', path=str(self.root), write_scopes=('.',), write_enabled=True)
-        from unittest.mock import Mock
-        repository = Mock()
-        repository.get_task_attempt.return_value = attempt
-        repository.get_attempt_worktree_binding.return_value = binding
-        manager = Mock()
-        manager.validate_binding.return_value = binding
-        gate = TeamToolExecutionGate(repository, manager, 'attempt')
-        registry = create_default_registry(workspace_guard=WorkspaceGuard(self.root), code_search_tool=self.tool(), lsp_config=lsp_config())
-        wrapped = gate.wrap(registry)
-        self.addCleanup(wrapped.close_workspace_tools)
-        with patch.object(gate, '_verify_active_leases'), patch.object(gate, '_check_file_target'), \
-             patch.object(gate, '_outside_scope_changes', return_value=[]):
-            output = wrapped.execute('edit_file', {'file_path': 'x.py', 'old_string': 'okay', 'new_string': 'BROKEN'})
-        self.assertEqual(output.status, 'success')
-        self.assertEqual(output.changed_files, (str(self.root / 'x.py'),))
-        CodeIntelligenceFeedback(lambda: wrapped)(ToolUse(id='edit', name='edit_file', input={}), output)
-        self.assertIn('simulated diagnostic', output.context_feedback)
 
     def test_cli_entry_registers_search_lsp_and_explicit_config(self):
         import contextlib

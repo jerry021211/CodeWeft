@@ -141,8 +141,6 @@ class MobileLink:
             execute = data.get("execute") is True
             if execute and not control:
                 raise ValueError("请先在电脑授权完整工作台")
-            if execute and self.repo.get_active_team_run_for_conversation(chat.id):
-                raise ValueError("请在完整工作台中继续团队任务")
             run = self.scheduler.submit(chat.id, content, read_only=not execute, approval_mode="ask",
                                         admission_key=f"mobile:{chat.id}:{request_id}")
             return {"run": run.id}

@@ -317,10 +317,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(body["max_tokens"], 4096)
         self.assertEqual(body["max_iterations"], 200)
         self.assertTrue(body["features"]["sse"])
-        self.assertFalse(body["features"]["agent_team"])
+        self.assertNotIn("agent_team", body["features"])
         history = self.client.get("/api/teams")
-        self.assertEqual(history.status_code, 200)
-        self.assertEqual(history.json(), [])
+        self.assertEqual(history.status_code, 410)
 
     def test_discuss_mode_api_and_team_conflict(self) -> None:
         conversation = self.repository.create_conversation(title="Discuss", workspace=str(self.workspace))
@@ -329,7 +328,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertEqual(self.scheduler.read_only_choices, [True])
         conflict = self.client.post(url, json={"content": "inspect", "mode": "discuss", "useTeam": True})
-        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.status_code, 410)
         invalid = self.client.post(url, json={"content": "inspect", "mode": "unsafe"})
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(len(self.scheduler.submissions), 1)
@@ -350,7 +349,7 @@ class WebApiTests(unittest.TestCase):
             response = self.client.post(url, json={"content": "inspect", **body})
             self.assertEqual(response.status_code, 422)
         response = self.client.post(url, json={"content": "inspect", "readOnly": True, "useTeam": True})
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 410)
         self.assertEqual(len(self.scheduler.submissions), 2)
 
     def test_task_event_endpoint_returns_sse_stream(self) -> None:
@@ -419,7 +418,7 @@ class WebApiTests(unittest.TestCase):
             f"/api/conversations/{conversation_id}/runs",
             json={"content": "Use a team", "useTeam": True},
         )
-        self.assertEqual(team_disabled.status_code, 409)
+        self.assertEqual(team_disabled.status_code, 410)
 
         messages = self.client.get(
             f"/api/conversations/{conversation_id}/messages"
@@ -494,11 +493,9 @@ class WebApiTests(unittest.TestCase):
         self.assertIsNotNone(self.repository.get_conversation(other.id))
         self.assertIsNotNone(self.repository.get_task_list(other.active_task_list_id))
         self.assertEqual(project_file.read_text(encoding="utf-8"), "keep")
-        remaining = self.repository._connection.execute(
-            "SELECT COUNT(*) FROM database_changes WHERE scope_id IN (?, ?, ?)",
-            (conversation.id, run.id, conversation.active_task_list_id),
-        ).fetchone()[0]
-        self.assertEqual(remaining, 0)
+        self.assertIsNone(self.repository._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='database_changes'"
+        ).fetchone())
         self.assertEqual(self.repository._connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_delete_conversation_rejects_active_runs(self) -> None:
@@ -512,45 +509,7 @@ class WebApiTests(unittest.TestCase):
                 self.assertIsNotNone(self.repository.get_conversation(conversation.id))
                 self.assertEqual(self.repository.get_run(run.id).status, run_status)
 
-    def test_delete_conversation_rejects_active_team_after_root_finishes(self) -> None:
-        conversation = self.repository.create_conversation(workspace=str(self.workspace))
-        run = self.repository.create_run(conversation.id)
-        self.repository.create_team_run(
-            conversation_id=conversation.id, root_run_id=run.id,
-            task_list_id=conversation.active_task_list_id, base_commit="a" * 40,
-        )
-        self.repository.update_run_status(run.id, "completed")
-        response = self.client.delete(f"/api/conversations/{conversation.id}")
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("团队", response.json()["detail"])
-        self.assertIsNotNone(self.repository.get_conversation(conversation.id))
-
-    def test_disabled_team_cannot_resume_through_normal_chat(self) -> None:
-        conversation = self.client.post(
-            "/api/conversations",
-            json={"title": "Existing team", "workspace": str(self.workspace)},
-        ).json()
-        root_run = self.repository.create_run(conversation["id"])
-        team = self.repository.create_team_run(
-            conversation_id=conversation["id"],
-            root_run_id=root_run.id,
-            task_list_id=conversation["active_task_list_id"],
-            base_commit="a" * 40,
-            lead_agent_id="disabled_team_lead",
-        )
-        sessions_before = self.repository.list_agent_sessions(team.id)
-
-        response = self.client.post(
-            f"/api/conversations/{conversation['id']}/runs",
-            json={"content": "继续", "useTeam": False},
-        )
-
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("Team 功能已关闭", response.json()["detail"])
-        self.assertEqual(self.scheduler.submissions, [])
-        self.assertEqual(self.repository.get_team_run(team.id), team)
-        self.assertEqual(self.repository.list_agent_sessions(team.id), sessions_before)
-
+    def test_ordinary_chat_after_retirement(self):
         ordinary = self.client.post(
             "/api/conversations",
             json={"title": "Ordinary", "workspace": str(self.workspace)},

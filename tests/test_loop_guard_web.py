@@ -224,6 +224,7 @@ class LoopGuardWebTests(unittest.TestCase):
                 scheduler.stop()
             self.assertEqual(run.status, "completed")
             checkpoint = self.repository.get_checkpoint_for_run(run.id)
+            factory = self.factory()
             for run_id, expected_calls, failed in ((run.id, 2, False), ("fresh-run", 3, False)):
                 with self.subTest(run_id=run_id):
                     restored = factory.create(
@@ -241,7 +242,7 @@ class LoopGuardWebTests(unittest.TestCase):
     def test_factory_keeps_guard_roles_and_isolates_intelligence_tools(self):
         factory = self.factory()
         with patch.object(EnvironmentConfig, "create_anthropic_client", return_value=ScriptedClient()):
-            for mode, read_only in ((PromptMode.NORMAL, False), (PromptMode.NORMAL, True), (PromptMode.TEAM_PLANNER, False)):
+            for mode, read_only in ((PromptMode.NORMAL, False), (PromptMode.NORMAL, True)):
                 with self.subTest(mode=mode):
                     agent = factory.create(
                         event_emitter=EventEmitter(context=ExecutionContext(
@@ -250,7 +251,7 @@ class LoopGuardWebTests(unittest.TestCase):
                         cancellation=CancellationToken(), permission_broker=WaitingPermissionBroker(),
                         root_prompt_mode=mode, read_only=read_only,
                     )
-                    self.assertEqual(agent.config.loop_guard is None, mode is PromptMode.TEAM_PLANNER)
+                    self.assertIsNotNone(agent.config.loop_guard)
                     self.assertTrue({'search_code', 'lsp'} <= {s['name'] for s in agent.tools.schemas()})
                     if agent.subagent_environment_factory is not None:
                         sub_tools, _, _ = agent.subagent_environment_factory()

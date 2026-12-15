@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS planning_revisions (
 """
 
 
+def is_retired_plan(plan):
+    payload = plan["payload"]
+    return bool(plan.get("team_run_id") or payload.get("target") == "team"
+                or payload.get("existing_team_id") or "team_input" in payload)
+
+
 def plan_hash(markdown, payload):
     return hashlib.sha256(json.dumps([markdown, payload], ensure_ascii=False,
                                     sort_keys=True).encode()).hexdigest()
@@ -47,7 +53,7 @@ class PlanStorage:
                                          'target': 'single', 'active_plan_id': None}
 
     def set_planning_mode(self, conversation_id, mode, target='single'):
-        if mode not in {'off', 'planning'} or target not in {'single', 'team'}:
+        if mode not in {'off', 'planning'} or target != 'single':
             raise ValueError('Invalid planning mode or target')
         with self._transaction(immediate=True) as conn:
             conn.execute('INSERT INTO planning_sessions(conversation_id,mode,target) VALUES(?,?,?) '
@@ -73,6 +79,8 @@ class PlanStorage:
                                payload=None, submit=False, read_only=False):
         from codeagent.web.storage import StorageConflictError
         payload = payload or {}
+        if is_retired_plan({"payload": payload}):
+            raise StorageConflictError("旧版 Team 方案仅供查阅")
         if not title.strip() or not markdown.strip():
             raise ValueError('方案标题和正文不能为空')
         if len(markdown) > 200000:
@@ -127,13 +135,13 @@ class PlanStorage:
                 conn.execute("UPDATE planning_sessions SET mode='off' WHERE conversation_id=?", (plan['conversation_id'],))
         return self.get_planning_revision(plan_id)
 
-    def update_plan_execution(self, plan_id, *, status, execution_run_id=None, team_run_id=None, error=None):
+    def update_plan_execution(self, plan_id, *, status, execution_run_id=None, error=None):
         if status not in {'starting', 'started', 'blocked'}:
             raise ValueError('Invalid plan execution status')
         with self._transaction(immediate=True) as conn:
             conn.execute('UPDATE planning_revisions SET status=?,execution_run_id=COALESCE(?,execution_run_id),'
-                         'team_run_id=COALESCE(?,team_run_id),error=?,updated_at=? WHERE id=?',
-                         (status, execution_run_id, team_run_id, error, utc_now_iso(), plan_id))
+                         'error=?,updated_at=? WHERE id=?',
+                         (status, execution_run_id, error, utc_now_iso(), plan_id))
             if status == 'started':
                 conn.execute("UPDATE planning_sessions SET mode='off' WHERE active_plan_id=?", (plan_id,))
         return self.get_planning_revision(plan_id)

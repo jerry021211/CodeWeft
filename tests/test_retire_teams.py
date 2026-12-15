@@ -20,9 +20,20 @@ class RetirementTests(unittest.TestCase):
             self.chat = chat.id
             self.list_id = chat.active_task_list_id
             self.task = repo.create_task(self.list_id, subject='Preserve', description='Original').task
-            run = repo.create_run(self.chat, status='completed')
-            repo.create_team_run(conversation_id=self.chat, root_run_id=run.id,
-                                 task_list_id=self.list_id, base_commit='a' * 40)
+            repo.create_run(self.chat, status='completed')
+            db = repo._connection
+            db.executescript("""
+                CREATE TABLE team_runs(id TEXT PRIMARY KEY, conversation_id, task_list_id, state,
+                                       integration_mode, updated_at);
+                CREATE TABLE tool_executions(status, finished_at);
+                CREATE TABLE worktree_bindings(write_enabled);
+                CREATE TABLE resource_leases(state, released_at);
+                CREATE TABLE task_attempts(state, result_unknown, write_enabled, updated_at);
+                CREATE TABLE agent_sessions(state, current_attempt_id, updated_at);
+                PRAGMA user_version=9;
+            """)
+            db.execute("INSERT INTO team_runs VALUES ('legacy',?,?,'running','manual',NULL)",
+                       (self.chat, self.list_id))
 
     def test_seal_is_repeatable_and_preserves_private_history(self):
         migrate(self.path, self.backup, seal)

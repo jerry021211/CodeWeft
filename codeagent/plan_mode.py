@@ -1,10 +1,8 @@
 """Planning capabilities, deliberately absent from ordinary Agent requests."""
-import copy
 import hashlib
 import json
 import shutil
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 from codeagent.tools.base import ToolDefinition
@@ -20,12 +18,7 @@ PLAN_REMINDER = """[Plan Mode]
 使用 inspect_project 检查目录、Git 和环境，使用项目读取工具调查。
 使用 plan(action="update", title=..., markdown=...) 增量保存可预览的 Markdown 草稿。
 方案应包含需求与范围、现状依据、实现步骤、验证方式和待确认假设；不要将推测写成已验证事实。
-单 Agent 使用 plan(action="submit", ...) 提交；Team 先创建 pending Tasks，声明 kind、write_scopes、
-risk_level、plan_required、validation_commands，然后调用 TeamPlanSubmit 提交同一份方案。
-新团队的 write_scopes 是分工范围，不是硬性写入限制。若用户明确限制只能修改某些文件，必须在任务 metadata.strict_write_scopes 中原样声明，不能省略或扩大。
-明确声明 metadata.artifact_paths（如测试报告、编译缓存目录）；只有这些路径下未跟踪的文件排除成果提交，已有源码不排除。不要把源码目录声明为产物。
-TeamPlanSubmit 在本模式仅保存方案，不创建 Git 快照；baseCommit 可省略。不要探查 .git/HEAD。
-新 Team 缺少本地 Git 仓库或初始提交时，用户批准后由 Runtime 自动准备；无需因此阻塞方案或安排初始化任务。
+使用 plan(action="submit", ...) 提交方案。
 提交后结束本轮，等待用户在方案预览中批准。不能自行批准或退出 Plan Mode。
 仅可使用 access="read_only" 的子 Agent 做调查，子 Agent 不得改变方案或权限。
 用户的修改意见仍属于规划；批准和启动由 Runtime 负责。
@@ -38,7 +31,7 @@ NATIVE_PLAN_REMINDER = """[Plan Mode]
 任务统一使用 TaskCreate/Get/List/Update，blockedBy 表达依赖，metadata.execution 表达成员执行配置。
 规划期间可以定义待实施任务，但只能委派 profile=research/review 的只读调查任务。
 一个调查任务用 delegate_task，多项调查用 delegate_batch；不可启动 implement/verify 或回写代码。
-执行证据、风险和未验证部分如实写进方案，不使用旧 TeamPlanSubmit、Candidate 或 artifacts 排除规则。
+执行证据、风险和未验证部分如实写进方案。
 """
 
 NATIVE_RESEARCH_REMINDER = """[Read-only member]
@@ -106,11 +99,6 @@ class ProjectDiffTool(InspectProjectTool):
                            'truncated': len(output or '') > 40000}, ensure_ascii=False)
 
 
-def task_snapshot(repository, task_list_id, plan):
-    return [repository.get_task_resource(task_list_id, str(task['task_id'])).to_dict(camel_case=True)
-            for task in plan['tasks']]
-
-
 def source_fingerprints(workspace, paths):
     """Recheck only files actually investigated, following the workspace guard."""
     from codeagent.tools.workspace import WorkspaceGuard
@@ -148,8 +136,6 @@ class PlanTool:
             return json.dumps(current, ensure_ascii=False)
         if action not in {'update', 'submit'}:
             raise ValueError('Unknown plan action')
-        if action == 'submit' and state['target'] == 'team':
-            raise ValueError('Use TeamPlanSubmit to include the verified task DAG in the submitted plan')
         return self.save(title or (current or {}).get('title', ''), markdown or (current or {}).get('markdown', ''),
                          {'target': state['target']}, submit=action == 'submit')
 
@@ -168,38 +154,9 @@ class PlanTool:
                            'message': '方案已保存，可在预览面板查看。' + ('等待用户批准后执行。' if submit else '')}, ensure_ascii=False)
 
 
-class PlannedTeamSubmitTool:
-    """Reuse Team validation, defer every Git/scheduling effect until approval."""
-    def __init__(self, original, plan_tool):
-        self.original, self.plan_tool = original, plan_tool
-        schema = copy.deepcopy(original.definition.input_schema)
-        schema['required'].remove('baseCommit')
-        schema['properties']['baseCommit']['description'] = 'Optional existing Team baseline; new Teams resolve HEAD at execution preparation.'
-        schema['properties'].update({'title': {'type': 'string'}, 'markdown': {'type': 'string'}})
-        self.definition = replace(original.definition, input_schema=schema,
-            description='Submit the previewable Team plan and its existing pending task DAG for one user approval. No Git or Worktree operations occur now. Save prose with plan first, or provide markdown here.')
-
-    def run(self, title='', markdown='', **kwargs):
-        repository = self.plan_tool.repository
-        if not 1 <= kwargs['teammateCount'] <= kwargs.get('maxTeammates', 3) <= 8:
-            raise ValueError('Invalid teammate counts')
-        self.original._validated_plan(kwargs['plan'], kwargs.get('baseCommit', 'HEAD'))
-        repository.validate_team_plan_tasks(self.original.task_list_id, kwargs['plan'], require_validation_commands=True)
-        state = repository.planning_state(self.plan_tool.conversation_id)
-        current = repository.get_planning_revision(state['active_plan_id']) if state['active_plan_id'] else None
-        snapshots = task_snapshot(repository, self.original.task_list_id, kwargs['plan'])
-        active_team = repository.get_active_team_run_for_conversation(self.plan_tool.conversation_id)
-        title = title or (current or {}).get('title') or '团队实施方案'
-        markdown = markdown or (current or {}).get('markdown') or ('# ' + title + '\n\n' +
-            '\n\n'.join('## ' + item['task']['subject'] + '\n\n' + item['task']['description'] for item in snapshots))
-        return self.plan_tool.save(title, markdown, {'target': 'team', 'team_input': kwargs,
-            'task_list_id': self.original.task_list_id, 'task_snapshot': snapshots,
-            'existing_team_id': active_team.id if active_team else None}, submit=True)
-
-
 class PlanModeGate:
-    def __init__(self, repository, conversation_id, *, team=False, native=False):
-        self.repository, self.conversation_id, self.team = repository, conversation_id, team
+    def __init__(self, repository, conversation_id, *, native=False):
+        self.repository, self.conversation_id = repository, conversation_id
         self.native = native
 
     def check(self, name, args):
@@ -208,21 +165,13 @@ class PlanModeGate:
         from codeagent.multiagent.tools import EXECUTION_TOOL_NAMES
         if self.native and name in EXECUTION_TOOL_NAMES:
             return None
-        if self.native and not self.team and name in {'TaskCreate', 'TaskUpdate'}:
+        if self.native and name in {'TaskCreate', 'TaskUpdate'}:
             if name == 'TaskUpdate' and ('status' in args or 'owner' in args):
                 return 'Blocked: 规划期间不能手动领取或完成任务'
             return None
         if name in PLAN_READERS or name == 'plan':
             return None
         if name == 'subagent' and args.get('access') == 'read_only':
-            return None
-        if self.team and name in {'TaskCreate', 'TaskUpdate', 'TeamPlanSubmit', 'team_get_status'}:
-            state = self.repository.planning_state(self.conversation_id)
-            current = self.repository.get_planning_revision(state['active_plan_id']) if state['active_plan_id'] else None
-            if current and current['status'] in {'submitted', 'approved', 'starting', 'blocked'}:
-                return 'Blocked: 方案已提交，任务已冻结。请先根据用户反馈保存新版本草稿。'
-            if name == 'TaskUpdate' and ('status' in args or 'owner' in args):
-                return 'Blocked: 规划期间不能领取、分配或完成任务'
             return None
         return 'Blocked: Plan Mode 仅允许项目调查和方案编辑。请使用 inspect_project/read_file/plan；执行需要用户批准。'
 
@@ -234,8 +183,6 @@ class PlanModeGate:
         if self.native:
             from codeagent.multiagent.tools import EXECUTION_TOOL_NAMES
             allowed |= EXECUTION_TOOL_NAMES | {'TaskCreate', 'TaskUpdate'}
-        if self.team:
-            allowed |= {'TaskCreate', 'TaskUpdate', 'TeamPlanSubmit', 'team_get_status'}
         return registry.copy_without(s['name'] for s in registry.schemas() if s['name'] not in allowed)
 
     def wrap(self, registry):

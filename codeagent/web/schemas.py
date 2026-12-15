@@ -275,7 +275,6 @@ class ApprovalResponse(ApiModel):
     expires_at: str | None = None
     agent_id: str | None = None
     attempt_id: str | None = None
-    team_run_id: str | None = None
     tool_call_id: str | None = None
 
 
@@ -358,79 +357,9 @@ class HealthResponse(ApiModel):
     database: Literal["ok"] = "ok"
 
 
-class CreateTeamRunRequest(ApiModel):
-    rootRunId: str = Field(min_length=1, max_length=200)
-    taskListId: str = Field(min_length=1, max_length=200)
-    baseCommit: str = Field(min_length=1, max_length=200)
-    plan: dict[str, Any]
-    teammateCount: int = Field(default=2, ge=1, le=8)
-    maxTeammates: int = Field(default=3, ge=1, le=8)
-    tokenBudget: int | None = Field(default=None, ge=1)
-    modelCallBudget: int | None = Field(default=None, ge=1)
-    deadlineAt: str | None = None
-    allowDirty: bool = False
-    integrationMode: Literal["managed", "manual"] = "managed"
-
-
-class CreateTeamPlanRevisionRequest(ApiModel):
-    plan: dict[str, Any]
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class TeamDecisionRequest(ApiModel):
-    decision: Literal["approve", "reject"]
-    reason: str = Field(min_length=1, max_length=10_000)
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class AttemptPlanDecisionRequest(TeamDecisionRequest):
-    revision: int = Field(ge=1)
-
-
-class CandidateReviewRequest(ApiModel):
-    decision: Literal["accept", "rework"]
-    reason: str = Field(min_length=1, max_length=10_000)
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class CandidateUserApprovalRequest(ApiModel):
-    decision: Literal["approve", "reject"]
-    reason: str = Field(min_length=1, max_length=10_000)
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class ManualIntegrationRequest(ApiModel):
-    targetRef: str = Field(min_length=1, max_length=500)
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class IntegrationResolutionRequest(ApiModel):
-    action: Literal["retry", "repair", "resume"]
-    reason: str = Field(min_length=1, max_length=10_000)
-    acknowledgeUnknownResult: bool = False
-
-
-class TeamCancelRequest(ApiModel):
-    reason: str = Field(min_length=1, max_length=10_000)
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class AttemptResumeRequest(ApiModel):
-    reason: str = Field(min_length=1, max_length=10_000)
-    acknowledgeUnknownResult: bool = False
-    commandId: str = Field(min_length=1, max_length=200)
-
-
-class WorktreeDispositionRequest(ApiModel):
-    action: Literal["retain", "cleanup"]
-    commandId: str = Field(min_length=1, max_length=200)
-
-
 __all__ = [
     "ApprovalDecisionRequest",
     "ApprovalResponse",
-    "AttemptPlanDecisionRequest",
-    "AttemptResumeRequest",
     "ConversationResponse",
     "BindTaskListRequest",
     "CreateConversationRequest",
@@ -438,28 +367,20 @@ __all__ = [
     "CreateRunResponse",
     "CreateTaskListRequest",
     "CreateTaskRequest",
-    "CreateTeamPlanRevisionRequest",
-    "CreateTeamRunRequest",
     "HealthResponse",
     "MessageResponse",
-    "ManualIntegrationRequest",
     "McpConfigResponse",
     "McpServerResponse",
     "RunResponse",
     "RuntimeConfigResponse",
-    "CandidateReviewRequest",
-    "CandidateUserApprovalRequest",
     "SaveMcpServerRequest",
     "TaskActivityResponse",
     "TaskDataResponse",
     "TaskListResponse",
     "TaskResourceResponse",
-    "TeamCancelRequest",
-    "TeamDecisionRequest",
     "UpdateConversationRequest",
     "UpdateTaskListRequest",
     "UpdateTaskRequest",
     "WorkspaceEntryResponse",
     "WorkspaceListingResponse",
-    "WorktreeDispositionRequest",
 ]

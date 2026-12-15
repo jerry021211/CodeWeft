@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterable
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
@@ -41,24 +40,9 @@ from codeagent.runtime import CancellationToken, RuntimeDataPaths
 from codeagent.runtime.activity import ExecutionActivity
 from codeagent.runtime.execution import RunBudget
 from codeagent.runtime.parallel import Admission
-from codeagent.tools import LoadContextHistoryTool, LoadToolOutputTool, TodoWriteTool, ToolRegistry, WorkspaceGuard
+from codeagent.tools import LoadContextHistoryTool, LoadToolOutputTool, TodoWriteTool, WorkspaceGuard
 from codeagent.web.questions import WebUserQuestions
 from codeagent.tools.search_code import SearchCodeTool
-from codeagent.legacy.teams import (
-    ActiveTeamRootToolExecutionGate,
-    AgentSessionRecord,
-    LeadTeamPlanTool,
-    ReadOnlyTeamToolExecutionGate,
-    TaskAttemptRecord,
-    TeamAgentRole,
-    TeamPlannerToolExecutionGate,
-    TeamRunState,
-    TeamStatusTool,
-    TeamToolExecutionGate,
-    create_lead_tools,
-    create_teammate_tools,
-)
-from codeagent.legacy.teams.worktrees import WorktreeManager, WorktreeManagerRegistry
 
 
 class WebAgentFactory:
@@ -82,11 +66,7 @@ class WebAgentFactory:
         self.workspace_guard = WorkspaceGuard(self.workspace)
         self.task_service = task_service
         self.data_paths = data_paths or RuntimeDataPaths(env.data_dir)
-        self.memory_access = memory_access or MemoryAccessController(
-            lambda project: bool(
-                self.task_service.has_active_team_run_for_workspace(project)
-            )
-        )
+        self.memory_access = memory_access or MemoryAccessController()
         self._mcp_routers: dict[tuple[Path, Path, bool], McpRouter] = {}
         self._mcp_lock = threading.RLock()
         self._retired_mcp_routers: WeakSet[McpRouter] = WeakSet()
@@ -100,9 +80,6 @@ class WebAgentFactory:
         cancellation: CancellationToken,
         permission_broker: WaitingPermissionBroker,
         checkpoint: Any | None = None,
-        team_session: AgentSessionRecord | None = None,
-        team_attempt: TaskAttemptRecord | None = None,
-        worktree_manager: WorktreeManager | None = None,
         root_prompt_mode: PromptMode | None = None,
         approval_mode: str | None = None,
         read_only: bool = False,
@@ -114,49 +91,22 @@ class WebAgentFactory:
         execution_budget: RunBudget | None = None,
         tool_admission: Admission | None = None,
     ) -> Agent:
-        if team_attempt is not None and team_session is None:
-            raise ValueError(
-                "team_attempt requires its independent AgentSession"
-            )
-        if team_session is not None and worktree_manager is None:
-            raise ValueError("Team AgentSession requires the Runtime Worktree registry")
-        if team_attempt is not None and team_attempt.session_id != team_session.id:
-            raise ValueError("Team Attempt does not belong to the supplied AgentSession")
-        if team_session is not None and root_prompt_mode is not None:
-            raise ValueError("root_prompt_mode is only valid for a Root Agent")
         root_mode = root_prompt_mode or PromptMode.NORMAL
-        if read_only and (team_session is not None or root_mode is not PromptMode.NORMAL):
-            raise ValueError("Read-only permissions cannot start or control a Team")
         web_search_config = replace(
             self.env.web_search_config,
-            enabled=web_search_enabled and team_session is None and root_mode is not PromptMode.TEAM_PLANNER,
-        )
-        team_agent = None
-        team = None
-        if team_session is not None:
-            team_agent = self.task_service.get_team_agent(team_session.agent_id)
-            team = self.task_service.get_team_run(team_session.team_run_id)
-            if team is None:
-                raise ValueError("Team AgentSession TeamRun no longer exists")
-        team_planner = (
-            team_session is None and root_mode is PromptMode.TEAM_PLANNER
-        ) or (
-            team_agent is not None
-            and team_agent.role is TeamAgentRole.LEAD
-            and team.state is TeamRunState.PLANNING
+            enabled=web_search_enabled,
         )
         self._import_legacy_context()
         state = RuntimeState()
         messages: list[dict[str, Any]] = []
         if checkpoint is not None:
             messages = [dict(item) for item in checkpoint.messages]
-            if team_session is None and not team_planner:
-                messages, repaired = reconcile_tool_history(
-                    messages,
-                    repair_missing=not getattr(checkpoint, "metadata", {}).get("tool_history_version"),
-                )
-                if repaired:
-                    event_emitter.emit("history.repaired", {"tool_use_ids": repaired, "status": "unknown"})
+            messages, repaired = reconcile_tool_history(
+                messages,
+                repair_missing=not getattr(checkpoint, "metadata", {}).get("tool_history_version"),
+            )
+            if repaired:
+                event_emitter.emit("history.repaired", {"tool_use_ids": repaired, "status": "unknown"})
             state = _restore_runtime_state(checkpoint.context)
 
         execution = event_emitter.context
@@ -164,22 +114,20 @@ class WebAgentFactory:
             execution.conversation_id
         )
         # Keep existing standalone task lists operable, including their dependency
-        # checks. New personal sessions and Team members use separate checklists.
+        # checks. New personal sessions use separate checklists.
         legacy_tasks = (
-            team_session is None and not team_planner
-            and not native_collaboration and not native_worker
+            not native_collaboration and not native_worker
             and bool(self.task_service.list_task_resources(task_list.id))
-            and not any(item.task_list_id == task_list.id for item in self.task_service.list_team_runs())
         )
-        personal_plan = not team_planner and not legacy_tasks
+        personal_plan = not legacy_tasks
         planning_backend = PlanningBackend.TODO if personal_plan else PlanningBackend.TASKS
         todo_store = TodoStore() if personal_plan else None
-        todo_owner = team_session.id if team_session is not None else execution.agent_id
+        todo_owner = execution.agent_id
         if todo_store is not None:
             saved_todos = self.task_service.get_personal_todos(execution.conversation_id, todo_owner)
             if saved_todos is not None:
                 todo_store.replace(saved_todos["todos"])
-            elif checkpoint is not None and team_session is None:
+            elif checkpoint is not None:
                 todo_store.replace([dict(item) for item in getattr(checkpoint, "todos", ())])
 
         def task_state() -> str:
@@ -191,12 +139,10 @@ class WebAgentFactory:
             )
 
         changed_files = set(state.files_changed)
-        generation = team_session.generation if team_session is not None else None
         context_root = self.data_paths.context_dir(
             self.project_workspace,
             conversation_id=execution.conversation_id,
             agent_id=execution.agent_id,
-            generation=generation,
         )
         context_config = replace(
             self.env.context_config,
@@ -207,11 +153,11 @@ class WebAgentFactory:
             config=context_config,
             state=state,
             todo_store=todo_store,
-            task_state_provider=task_state if team_session is not None or not personal_plan or native_collaboration else None,
+            task_state_provider=task_state if not personal_plan or native_collaboration else None,
         )
         skill_loader = self._skill_loader()
         memory_store = self._memory_store(
-            always_read_only=team_session is not None or team_planner or read_only or plan_mode or native_worker
+            always_read_only=read_only or plan_mode or native_worker
         )
         recovery = RecoveryRuntime(self.env.recovery_config)
         memory_manager = (
@@ -236,15 +182,14 @@ class WebAgentFactory:
                 )),
                 ask_user_fn=(
                     WebUserQuestions(self.task_service, event_emitter, cancellation).ask
-                    if team_session is None and not team_planner else None
                 ),
                 skill_loader=skill_loader,
                 memory_store=memory_store,
-                allow_memory_write=team_session is None and not team_planner and not plan_mode and not native_worker,
+                allow_memory_write=not plan_mode and not native_worker,
                 memory_max_items=self.env.memory_config.max_loaded_items,
                 workspace_guard=self.workspace_guard,
                 changed_files=changed_files,
-                planning_backend=PlanningBackend.TASKS if team_session is not None else planning_backend,
+                planning_backend=planning_backend,
                 todo_store=todo_store,
                 task_service=self.task_service,
                 task_list_id=task_list.id,
@@ -254,55 +199,24 @@ class WebAgentFactory:
             )
             if personal_plan:
                 registry = registry.copy_without({"TaskCreate", "TaskUpdate", "todo_write"})
-                registry.register(TodoWriteTool(store=todo_store, owner_id=todo_owner,
-                    event_metadata={"team_run_id": team_session.team_run_id} if team_session is not None else {}))
+                registry.register(TodoWriteTool(store=todo_store, owner_id=todo_owner))
             registry.register(LoadToolOutputTool(context_config.tool_output_dir))
             registry.register(LoadContextHistoryTool(context_config.transcript_dir))
-            router = self._mcp_router(force_workspace_cwd=team_session is not None)
+            router = self._mcp_router()
             if self.env.browser_backend == 'builtin':
                 router.register_tools(registry, cancellation_check=cancellation.raise_if_cancelled)
                 self.browser_sessions.register_tools(registry, execution.conversation_id, self.workspace)
             else:
                 router.register_tools(registry, cancellation_check=cancellation.raise_if_cancelled,
                     adapt=lambda tool: self.browser_sessions.adapt(tool, execution.conversation_id))
-            if self.env.team_runtime_enabled and team_planner:
-                registry.register(
-                    LeadTeamPlanTool(
-                        self.task_service,
-                        WorktreeManagerRegistry(
-                            self.task_service,
-                            self.data_paths.worktree_root(self.env.team_worktree_root),
-                        ),
-                        execution.conversation_id,
-                        team.root_run_id if team is not None else execution.run_id,
-                        task_list.id,
-                        self.memory_access,
-                    )
-                )
-                if team is not None:
-                    registry.register(
-                        TeamStatusTool(
-                            self.task_service,
-                            team.id,
-                            self.env.team_write_enabled,
-                        )
-                    )
-            if team_planner:
-                registry = _read_only_registry(
-                    registry,
-                    team.metadata.get("read_only_mcp_tools", ())
-                    if team is not None
-                    else (),
-                )
-                registry = registry.copy_without({"remember", "subagent"})
             return registry
 
         if approval_mode is None and not native_worker:
-            mode_run = self.task_service.get_run(team.root_run_id if team is not None else execution.run_id)
+            mode_run = self.task_service.get_run(execution.run_id)
             approval_mode = mode_run.metadata.get("approval_mode") if mode_run else None
         policy = PermissionPolicy(
             approval_mode=approval_mode,
-            mcp_read_only=self._mcp_router(force_workspace_cwd=team_session is not None).read_only_approval,
+            mcp_read_only=self._mcp_router().read_only_approval,
             on_decision=lambda decision: event_emitter.emit("permission.decided", decision),
             workspace=self.workspace,
             broker=permission_broker,
@@ -318,14 +232,6 @@ class WebAgentFactory:
                 task_state if legacy_tasks and not plan_mode and not read_only else None
             ),
         )
-        if reasoning_effort is None and team_session is not None:
-            # A foreground Lead turn uses its own submitted settings. Background
-            # members use the durable root Run, including after a restart.
-            reasoning_run = self.task_service.get_run(execution.run_id)
-            if reasoning_run is None:
-                reasoning_run = self.task_service.get_run(team.root_run_id)
-            if reasoning_run is not None:
-                reasoning_effort = reasoning_run.metadata.get("reasoning_effort")
         client = self.env.create_model_client(
             stream=self.env.stream,
             event_emitter=event_emitter,
@@ -374,14 +280,7 @@ class WebAgentFactory:
             )
 
         agent_config = self.env.to_agent_config(planning_backend=planning_backend)
-        if team_session is not None or team_planner:
-            if agent_config.cvm.contract != "off":
-                event_emitter.emit("cvm.diagnostic", {"reason": "team_contract_not_implemented",
-                                                      "requested_mode": agent_config.cvm.contract, "effective_mode": "off"})
-            agent_config = replace(agent_config, loop_guard=None,
-                                   cvm=replace(agent_config.cvm, contract="off", evidence="off", verification="off"),
-                                   parallel=replace(agent_config.parallel, enabled=False))
-        elif native_worker:
+        if native_worker:
             # A worker has a bounded objective, not the root's whole approved plan.
             # Preserve ordinary loop guards and keep this config instance private.
             agent_config = replace(agent_config,
@@ -405,166 +304,36 @@ class WebAgentFactory:
             subagent_environment_factory=subagent_environment,
             skill_catalog=(skill_loader.catalog_prompt() if skill_loader else ""),
             memory_catalog=(memory_manager.catalog_prompt() if memory_manager else ""),
-            allow_subagents=team_session is None and (not team_planner or plan_mode),
-            prompt_mode=root_mode if team_session is None else None,
+            allow_subagents=True,
+            prompt_mode=root_mode,
             read_only=read_only,
             plan_mode=plan_mode,
             cvm_task_refs=(task_list.id,),
             execution_budget=execution_budget,
             tool_admission=tool_admission,
         )
-        if checkpoint is not None and team_session is None and not team_planner:
+        if checkpoint is not None:
             guard_state = getattr(checkpoint, "metadata", {}).get("execution_guard")
             if guard_state is not None:
                 agent.restore_execution_state(guard_state)
-        if team_session is None and not team_planner:
-            saved_cvm = getattr(checkpoint, "metadata", {}).get("cvm") if checkpoint is not None else None
-            if saved_cvm is not None or agent.config.cvm.contract != "off":
-                agent.restore_cvm_state(saved_cvm)
-            if agent.config.cvm.contract != "off":
-                run = self.task_service.get_run(execution.run_id)
-                plan_id = run.metadata.get("approved_plan_id") if run is not None else None
-                if plan_id:
-                    from codeagent.cvm.contract import ApprovedPlan
-                    plan = self.task_service.get_planning_revision(plan_id)
-                    if (plan['conversation_id'] != execution.conversation_id
-                            or plan['status'] not in {'approved', 'starting', 'started', 'blocked'}
-                            or plan['read_only'] or plan_mode or read_only
-                            or execution.run_id not in {'run_' + plan_id, plan.get('execution_run_id')}):
-                        raise ValueError("CVM plan binding requires the matching approved execution")
-                    agent.bind_approved_plan(ApprovedPlan(plan['id'], plan['revision'], plan['content_hash'],
-                                                         plan['markdown'], json.dumps(plan['payload'], ensure_ascii=False)),
-                                             task_refs=(task_list.id,))
-        if team_planner and team_session is None:
-            agent.tools = TeamPlannerToolExecutionGate(
-                self.task_service,
-                execution.conversation_id,
-                task_list.id,
-            ).wrap(agent.tools)
-        elif self.env.team_runtime_enabled and team_session is None:
-            agent.tools = ActiveTeamRootToolExecutionGate(
-                self.task_service,
-                execution.conversation_id,
-            ).wrap(agent.tools)
-        if team_session is not None or team_planner:
-            agent.set_execution_activity(ExecutionActivity(
-                cancellation,
-                response_timeout=self.env.team_model_response_timeout,
-                model_timeout=self.env.team_model_call_timeout,
-            ))
-        if team_session is not None:
-            assert worktree_manager is not None
-            assert team_agent is not None
-            assert team is not None
-            registry = agent.tools.copy_without({"remember", "subagent"})
-            if team_agent.role is TeamAgentRole.LEAD:
-                if team_planner:
-                    registry = _read_only_registry(
-                        registry,
-                        team.metadata.get("read_only_mcp_tools", ()),
-                    )
-                    gate = TeamPlannerToolExecutionGate(
-                        self.task_service,
-                        execution.conversation_id,
-                        task_list.id,
-                    )
-                    agent.prompt_mode = PromptMode.TEAM_PLANNER
-                else:
-                    registry = registry.copy_without(
-                        {"TaskCreate", "TaskUpdate", "TeamPlanSubmit"}
-                    )
-                    registry = _read_only_registry(
-                        registry,
-                        team.metadata.get("read_only_mcp_tools", ()),
-                    )
-                    for tool in create_lead_tools(
-                        self.task_service,
-                        worktree_manager,
-                        team.id,
-                        team.lead_agent_id,
-                        allow_code=self.env.team_write_enabled,
-                        yield_callback=agent.request_yield,
-                    ):
-                        registry.register(tool)
-                    gate = ReadOnlyTeamToolExecutionGate(
-                        self.task_service,
-                        read_only_mcp_tools=team.metadata.get(
-                            "read_only_mcp_tools", ()
-                        ),
-                        trace_id=execution.run_id,
-                    )
-                    agent.prompt_mode = PromptMode.TEAM_LEAD
-            else:
-                if team_attempt is None:
-                    raise ValueError("Teammate Session requires an assigned Attempt")
-                registry = registry.copy_without(
-                    {"TaskCreate", "TaskUpdate", "TeamPlanSubmit"}
-                )
-                task = self.task_service.get_task_resource(
-                    team_attempt.task_list_id, team_attempt.task_id
-                )
-                metadata = task.task.metadata
-                task_kind = str(metadata.get("kind") or "analysis").lower()
-                for tool in create_teammate_tools(
-                    self.task_service,
-                    worktree_manager if task_kind == "code" else None,
-                    team_attempt,
-                    task_kind=task_kind,
-                    write_enabled=team_attempt.write_enabled,
-                    yield_callback=agent.request_yield,
-                ):
-                    registry.register(tool)
-                if task_kind == "code":
-                    binding_record = self.task_service.get_attempt_worktree_binding(
-                        team_attempt.id
-                    )
-                    if binding_record is None:
-                        raise ValueError("Code Teammate has no Worktree binding")
-                    binding = worktree_manager.validate_binding(binding_record.id)
-                    if Path(binding.path).resolve() != self.workspace:
-                        raise ValueError(
-                            "Teammate factory workspace does not match Worktree binding"
-                        )
-                    approved_mcp = set(metadata.get("read_only_mcp_tools", ()))
-                    if team_attempt.write_enabled:
-                        approved_mcp.update(metadata.get("allowed_mcp_tools", ()))
-                    registry = _team_mcp_registry(registry, approved_mcp)
-                    if not team_attempt.write_enabled:
-                        registry = registry.copy_without({"write_file", "edit_file"})
-                    gate = TeamToolExecutionGate(
-                        self.task_service,
-                        worktree_manager,
-                        team_attempt.id,
-                        read_only_mcp_tools=metadata.get("read_only_mcp_tools", ()),
-                        allowed_mcp_tools=metadata.get("allowed_mcp_tools", ()),
-                        trace_id=execution.run_id,
-                        pause_callback=agent.request_yield,
-                    )
-                    agent.prompt_mode = (
-                        PromptMode.TEAMMATE_WORK
-                        if team_attempt.write_enabled
-                        else PromptMode.TEAMMATE_PLAN
-                    )
-                else:
-                    if self.workspace != self.project_workspace:
-                        raise ValueError(
-                            "Analysis Teammate must use the read-only source workspace"
-                        )
-                    registry = _read_only_registry(
-                        registry,
-                        metadata.get("read_only_mcp_tools", ()),
-                    )
-                    gate = ReadOnlyTeamToolExecutionGate(
-                        self.task_service,
-                        attempt_id=team_attempt.id,
-                        read_only_mcp_tools=metadata.get("read_only_mcp_tools", ()),
-                        trace_id=execution.run_id,
-                    )
-                    agent.prompt_mode = PromptMode.TEAMMATE_ANALYSIS
-            agent.tools = gate.wrap(registry)
-            agent.allow_subagents = False
-            agent.subagent_environment_factory = None
-        if native_collaboration and team_session is None and root_mode is PromptMode.NORMAL:
+        saved_cvm = getattr(checkpoint, "metadata", {}).get("cvm") if checkpoint is not None else None
+        if saved_cvm is not None or agent.config.cvm.contract != "off":
+            agent.restore_cvm_state(saved_cvm)
+        if agent.config.cvm.contract != "off":
+            run = self.task_service.get_run(execution.run_id)
+            plan_id = run.metadata.get("approved_plan_id") if run is not None else None
+            if plan_id:
+                from codeagent.cvm.contract import ApprovedPlan
+                plan = self.task_service.get_planning_revision(plan_id)
+                if (plan['conversation_id'] != execution.conversation_id
+                        or plan['status'] not in {'approved', 'starting', 'started', 'blocked'}
+                        or plan['read_only'] or plan_mode or read_only
+                        or execution.run_id not in {'run_' + plan_id, plan.get('execution_run_id')}):
+                    raise ValueError("CVM plan binding requires the matching approved execution")
+                agent.bind_approved_plan(ApprovedPlan(plan['id'], plan['revision'], plan['content_hash'],
+                                                     plan['markdown'], json.dumps(plan['payload'], ensure_ascii=False)),
+                                         task_refs=(task_list.id,))
+        if native_collaboration and root_mode is PromptMode.NORMAL:
             from codeagent.multiagent.adapter import install
             install(agent, self, event_emitter, cancellation, permission_broker,
                     read_only=read_only or plan_mode, reasoning_effort=reasoning_effort, approval_mode=approval_mode)
@@ -573,22 +342,18 @@ class WebAgentFactory:
             permission_broker.execution_activity = agent.execution_activity
         if plan_mode:
             from codeagent.plan_mode import (PLAN_REMINDER, NATIVE_PLAN_REMINDER, NATIVE_RESEARCH_REMINDER, InspectProjectTool, ProjectDiffTool,
-                                            PlanTool, PlannedTeamSubmitTool, PlanModeGate)
+                                            PlanTool, PlanModeGate)
             plan_tool = PlanTool(self.task_service, execution.conversation_id, execution.run_id,
                                  read_only=read_only, emitter=event_emitter)
             plan_tool.on_submit = lambda: agent.request_yield("plan_approval")
             from codeagent.plan_mode import source_fingerprints
             plan_tool.source_files = lambda: source_fingerprints(self.workspace,
                 [item['path'] for item in agent.context.state.files_read.values() if item.get('path')])
-            registry = agent.tools.copy_without({"TeamPlanSubmit"})
+            registry = agent.tools
             registry.register(plan_tool)
             registry.register(InspectProjectTool(self.workspace))
             registry.register(ProjectDiffTool(self.workspace))
-            if team_planner:
-                original = LeadTeamPlanTool(self.task_service, None, execution.conversation_id,
-                    team.root_run_id if team is not None else execution.run_id, task_list.id, self.memory_access)
-                registry.register(PlannedTeamSubmitTool(original, plan_tool))
-            gate = PlanModeGate(self.task_service, execution.conversation_id, team=team_planner, native=native_collaboration)
+            gate = PlanModeGate(self.task_service, execution.conversation_id, native=native_collaboration)
             agent.tools = gate.wrap(gate.filter(registry))
             agent.tools.bind_runtime(agent._check_execution, lambda: 120.0)
             agent.hooks.register("PreToolUse", gate.guard, first=True)
@@ -640,7 +405,7 @@ class WebAgentFactory:
         return factory
 
     def close(self) -> None:
-        # Called only after root and Team workers have exited.
+        # Called after workers have exited.
         self.browser_sessions.close()
         with self._mcp_lock:
             routers = [*self._mcp_routers.values(), *self._retired_mcp_routers]
@@ -743,27 +508,6 @@ class WebAgentFactory:
                 self.project_workspace, name
             )
             self.data_paths.import_legacy_directory(legacy, destination)
-
-
-def _read_only_registry(
-    registry: ToolRegistry, read_only_mcp_tools: Iterable[str]
-) -> ToolRegistry:
-    return _team_mcp_registry(registry, read_only_mcp_tools).copy_without(
-        {"write_file", "edit_file"}
-    )
-
-
-def _team_mcp_registry(
-    registry: ToolRegistry, allowed_mcp_tools: Iterable[str]
-) -> ToolRegistry:
-    allowed_mcp = {str(name) for name in allowed_mcp_tools}
-    blocked = {
-        str(schema["name"])
-        for schema in registry.schemas()
-        if str(schema["name"]).startswith("mcp__")
-        and str(schema["name"]) not in allowed_mcp
-    }
-    return registry.copy_without(blocked)
 
 
 def serialize_runtime_state(state: RuntimeState) -> dict[str, Any]:

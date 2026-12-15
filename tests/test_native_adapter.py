@@ -95,7 +95,7 @@ class NativeAdapterTests(unittest.TestCase):
         snapshots = [e.payload for e in self.sink.events if e.type == 'collaboration.snapshot']
         self.assertEqual(snapshots[-1]['status'], 'completed', snapshots)
         self.assertFalse((self.source / '.git').exists())
-        self.assertIsNone(self.repo.get_active_team_run_for_conversation(self.conv.id))
+        self.assertFalse(self.repo._connection.execute("SELECT 1 FROM sqlite_master WHERE name='team_runs'").fetchone())
         self.assertFalse(any(t['name'] in EXECUTION_TOOL_NAMES | {'subagent', 'write_file', 'todo_write', 'TaskUpdate'} for t in child.calls[0]['tools']))
 
     def test_creating_task_does_not_switch_native_tools_or_cache_prefix(self):

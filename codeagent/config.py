@@ -89,9 +89,6 @@ class EnvironmentConfig:
     browser_backend: str = "builtin"
     browser_channel: str = "chrome"
     browser_headless: bool = False
-    team_runtime_enabled: bool = False
-    team_write_enabled: bool = False
-    team_worktree_root: Path = Path(".codeagent-worktrees")
     team_model_response_timeout: float = 300.0
     team_model_call_timeout: float = 600.0
     web_max_concurrent_runs: int = 4
@@ -276,8 +273,6 @@ class EnvironmentConfig:
             browser_backend=os.getenv("CODEAGENT_BROWSER_BACKEND", "builtin"),
             browser_channel=os.getenv("CODEAGENT_BROWSER_CHANNEL", "chrome"),
             browser_headless=_bool_env("CODEAGENT_BROWSER_HEADLESS", False),
-            team_runtime_enabled=_bool_env("TEAM_RUNTIME_ENABLED", False),
-            team_write_enabled=_bool_env("TEAM_WRITE_ENABLED", False),
             web_max_concurrent_runs=_int_env("CODEAGENT_WEB_MAX_CONCURRENT_RUNS", 4),
             parallel_config=ParallelConfig(
                 enabled=_bool_env("CODEAGENT_PARALLEL_ENABLED", True),
@@ -287,9 +282,6 @@ class EnvironmentConfig:
             ),
             team_model_response_timeout=_float_env("TEAM_MODEL_RESPONSE_TIMEOUT", 300.0),
             team_model_call_timeout=_float_env("TEAM_MODEL_CALL_TIMEOUT", 600.0),
-            team_worktree_root=Path(
-                os.getenv("TEAM_WORKTREE_ROOT", ".codeagent-worktrees")
-            ),
         )
 
         return apply_settings(config, saved["services"]) if saved else config

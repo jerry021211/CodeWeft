@@ -47,13 +47,10 @@ test("refresh, cancellation and resumption follow Run identity rather than a sta
   assert.equal(personalTodoStatus(plan, { runId: "new", status: "completed" }), "completed");
 });
 
-test("member progress uses its own execution and respects stopped Teams", () => {
+test("member progress uses its own execution", () => {
   const plan = { owner_id: "session", agent_id: "worker", run_id: "root" };
   const run = { runId: "root", status: "running", agents: { worker: { runtime_status: "completed" } } };
   assert.equal(personalTodoStatus(plan, run), "completed");
-  const team = { team: { state: "paused" }, sessions: [{ id: "session", state: "work" }] };
-  assert.equal(personalTodoStatus(plan, run, team), "paused");
-  assert.equal(personalTodoStatus(plan, run, { ...team, team: { state: "cancelled" } }), "cancelled");
 });
 
 test("cleared personal lists disappear and completed lists remain visible", () => {

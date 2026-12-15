@@ -29,18 +29,6 @@ type ThemeMode = "system" | "light" | "dark";
 const conversationsKey = ["conversations"] as const;
 const messagesKey = (conversationId: string) => ["conversations", conversationId, "messages"] as const;
 const tasksKey = (taskListId: string) => ["task-lists", taskListId, "tasks"] as const;
-const teamsKey = (conversationId: string) => ["teams", conversationId] as const;
-
-type TeamCommand =
-  | { kind: "team-plan"; revision: number; decision: "approve" | "reject"; reason: string }
-  | { kind: "candidate-approval"; candidateId: string; decision: "approve" | "reject"; reason: string }
-  | { kind: "resume-attempt"; attemptId: string; reason: string; acknowledgeUnknownResult: boolean }
-  | { kind: "cancel"; reason: string }
-  | { kind: "pause" | "resume"; reason: string }
-  | { kind: "integration"; targetRef: string }
-  | { kind: "resolve-integration"; integrationId: string; action: "retry" | "repair" | "resume"; reason: string }
-  | { kind: "cleanup"; worktreeId: string };
-
 export default function App() {
   const queryClient = useQueryClient();
   const [settingsSection, setSettingsSection] = useState(() => settingsSectionFromHash(window.location.hash));
@@ -85,7 +73,6 @@ export default function App() {
   });
   const sending = Boolean(selectedId && sendingConversations.includes(selectedId));
   const [readOnlyChoices, setReadOnlyChoices] = useState<Record<string, boolean>>({});
-  const [teamChoices, setTeamChoices] = useState<Record<string, boolean>>({});
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const [webSearchChoices, setWebSearchChoices] = useState<Record<string, boolean>>({});
   const [reasoningChoices, setReasoningChoices] = useState<Record<string, string>>({});
@@ -147,29 +134,12 @@ export default function App() {
   const selectReadOnly = (value: boolean) => {
     if (selectedId) setReadOnlyChoices((current) => ({ ...current, [selectedId]: value }));
   };
-  const teamEnabled = Boolean(runtimeQuery.data?.features?.agent_team);
-  const teamHistory = Boolean(runtimeQuery.data?.features?.agent_team_history);
   const plansQuery = useQuery({
     queryKey: ["plans", selectedId], queryFn: () => api.getPlans(selectedId!), enabled: Boolean(selectedId),
     refetchInterval: query => query.state.data?.state.mode === "planning" ? 1000 : 5000,
   });
   const planningActive = plansQuery.data?.state.mode === "planning";
-  const teamsQuery = useQuery({
-    queryKey: teamsKey(selectedId ?? ""),
-    queryFn: () => api.listTeams(selectedId!),
-    enabled: (teamEnabled || teamHistory) && Boolean(selectedId),
-    refetchInterval: query => teamEnabled && query.state.data?.some(item => !["completed", "failed", "cancelled", "closed_with_unmerged_candidates"].includes(item.team.state)) ? 1500 : teamEnabled ? 5000 : false,
-  });
-  const team = useMemo(() => {
-    const teams = teamsQuery.data ?? [];
-    const terminal = new Set(["completed", "failed", "cancelled", "closed_with_unmerged_candidates"]);
-    return teams.find((item) => !terminal.has(item.team.state))
-      ?? [...teams].sort((left, right) => right.team.updated_at.localeCompare(left.team.updated_at))[0];
-  }, [teamsQuery.data]);
-  const teamLeadActive = Boolean(team && !["completed", "failed", "cancelled", "closed_with_unmerged_candidates"].includes(team.team.state));
-  const useTeam = teamEnabled && (teamLeadActive || (!readOnly && planningActive
-    && plansQuery.data?.state.target === "team"));
-  const planMode = !teamLeadActive && (planningActive || useTeam || Boolean(planChoices[selectedId ?? ""]));
+  const planMode = planningActive || Boolean(planChoices[selectedId ?? ""]);
   const planDecision = useMutation({
     mutationFn: ({ conversationId, plan, decision }: { conversationId: string; plan: PlanDocument; decision: "approve" | "reject" | "withdraw" | "restore" }) => api.decidePlan(conversationId, plan, decision),
     onSuccess: (plan, variables) => {
@@ -182,7 +152,6 @@ export default function App() {
         if (plan.execution_run_id) setRunIds(current => ({ ...current, [variables.conversationId]: plan.execution_run_id! }));
       }
       void queryClient.invalidateQueries({ queryKey: ["plans", variables.conversationId] });
-      void queryClient.invalidateQueries({ queryKey: teamsKey(variables.conversationId) });
       void queryClient.invalidateQueries({ queryKey: messagesKey(variables.conversationId) });
     },
   });
@@ -190,7 +159,6 @@ export default function App() {
     mutationFn: (conversationId: string) => api.exitPlanning(conversationId),
     onSuccess: (_, conversationId) => {
       setPlanChoices(current => ({ ...current, [conversationId]: false }));
-      setTeamChoices(current => ({ ...current, [conversationId]: false }));
       void queryClient.invalidateQueries({ queryKey: ["plans", conversationId] });
     },
     onError: error => setNotice(errorMessage(error)),
@@ -200,11 +168,8 @@ export default function App() {
     if (!enabled && planningActive) exitPlan.mutate(selectedId);
     else setPlanChoices(current => ({ ...current, [selectedId]: enabled }));
   };
-  const selectTeam = (enabled: boolean) => {
-    if (selectedId) setTeamChoices((current) => ({ ...current, [selectedId]: enabled }));
-  };
   const webSearchAvailable = Boolean(runtimeQuery.data?.features?.web_search);
-  const webSearch = webSearchAvailable && !useTeam && !teamLeadActive && (webSearchChoices[selectedId ?? ""]
+  const webSearch = webSearchAvailable && (webSearchChoices[selectedId ?? ""]
     ?? lastUserMessage?.metadata?.web_search_enabled ?? runtimeQuery.data?.features?.web_search_default ?? false);
   const selectWebSearch = (enabled: boolean) => {
     if (selectedId) setWebSearchChoices((current) => ({ ...current, [selectedId]: enabled }));
@@ -281,32 +246,6 @@ export default function App() {
     return () => source.close();
   }, [queryClient, taskListId]);
 
-  useEffect(() => {
-    if (!teamEnabled || !team?.team.id || !selectedId) return;
-    const source = new EventSource(api.teamEventStreamUrl(team.team.id), { withCredentials: true });
-    const refresh = () => void queryClient.invalidateQueries({ queryKey: teamsKey(selectedId) });
-    const refreshTodos = () => void queryClient.invalidateQueries({ queryKey: ["personal-todos", selectedId] });
-    source.addEventListener("todo.updated", refreshTodos);
-    // Reconnection repairs events lost before this browser attached.
-    source.addEventListener("open", refresh);
-    const eventTypes = [
-      "team.plan.created", "team.plan.submitted", "team.plan.approved", "team.plan.rejected",
-      "team.attempt.assigned", "team.attempt.cancel_requested",
-      "team.attempt_plan.submitted", "team.attempt_plan.approved", "team.attempt_plan.rejected",
-      "team.candidate.submitted", "team.candidate.accepted", "team.candidate.rework",
-      "team.candidate.user_approved", "team.candidate.user_rejected",
-      "team.candidate.committed", "team.candidate.validation_failed", "team.analysis.completed", "team.integration.verified",
-      "team.session.state_changed", "team.session.suspect", "team.scope_violation",
-      "team.worktree.bound", "team.worktree.cleaned", "team.cancelled",
-      "team.pausing", "team.paused", "team.resumed", "team.runtime.recovered",
-      "team.attempt.waiting", "team.attempt.resumed", "team.attempt.orphaned", "team.attempt.failed",
-      "team.session.checkpointed", "team.integration.updated", "team.integration.published", "team.integration.delivered",
-      "team.question.answered",
-      "team.coordination.updated", "team.candidate.result_unknown", "team.candidate.validation_deferred",
-    ];
-    eventTypes.forEach((type) => source.addEventListener(type, refresh));
-    return () => source.close();
-  }, [queryClient, selectedId, teamEnabled, team?.team.id]);
 
   useEffect(() => {
     if (!runId) return;
@@ -359,11 +298,9 @@ export default function App() {
     mutationFn: (conversation: Conversation) => api.deleteConversation(conversation.id),
     onSuccess: async (_, conversation) => {
       await queryClient.cancelQueries({ queryKey: conversationsKey });
-      await queryClient.cancelQueries({ queryKey: teamsKey(conversation.id) });
       queryClient.setQueryData<Conversation[]>(conversationsKey, (current = []) => current.filter((item) => item.id !== conversation.id));
       setSelectedId((current) => current === conversation.id ? undefined : current);
       queryClient.removeQueries({ queryKey: ["conversations", conversation.id] });
-      queryClient.removeQueries({ queryKey: teamsKey(conversation.id) });
       void queryClient.invalidateQueries({ queryKey: archivedConversationsKey });
       for (const setter of [setDrafts, setRunIds]) {
         setter((current) => {
@@ -402,8 +339,8 @@ export default function App() {
 
   const sendRun = useMutation({
     mutationKey: ["send-run"],
-    mutationFn: async ({ conversationId, content, useTeam, readOnly: submittedReadOnly, webSearch, reasoningEffort, attachments, planMode: submittedPlanMode, approvalMode: submittedApprovalMode }: { approvalMode?: ApprovalMode | null; attachments: Attachment[]; conversationId: string; content: string; useTeam: boolean; readOnly: boolean; webSearch: boolean; reasoningEffort: string; planMode?: boolean }) => {
-      const result = await api.createRun(conversationId, content, useTeam, submittedReadOnly, webSearch, reasoningEffort, attachments, submittedPlanMode, submittedApprovalMode);
+    mutationFn: async ({ conversationId, content, readOnly: submittedReadOnly, webSearch, reasoningEffort, attachments, planMode: submittedPlanMode, approvalMode: submittedApprovalMode }: { approvalMode?: ApprovalMode | null; attachments: Attachment[]; conversationId: string; content: string; readOnly: boolean; webSearch: boolean; reasoningEffort: string; planMode?: boolean }) => {
+      const result = await api.createRun(conversationId, content, submittedReadOnly, webSearch, reasoningEffort, attachments, submittedPlanMode, submittedApprovalMode);
       return { ...result, content, conversationId, attachments };
     },
     onSuccess: (result) => {
@@ -417,7 +354,6 @@ export default function App() {
     onError: (error) => showError(error, setNotice),
     onSettled: (_, __, variables) => {
       void queryClient.invalidateQueries({ queryKey: messagesKey(variables.conversationId) });
-      void queryClient.invalidateQueries({ queryKey: teamsKey(variables.conversationId) });
     },
   });
 
@@ -435,7 +371,7 @@ export default function App() {
         setWebSearchChoices(current => ({ ...current, [conversation.id]: retry.webSearch }));
         setReasoningChoices(current => ({ ...current, [conversation.id]: retry.reasoningEffort }));
         setPlanChoices(current => ({ ...current, [conversation.id]: retry.planMode }));
-        sendRun.mutate({ conversationId: conversation.id, ...retry, useTeam: false, attachments: [] });
+        sendRun.mutate({ conversationId: conversation.id, ...retry, attachments: [] });
       }
       void queryClient.invalidateQueries({ queryKey: conversationsKey, exact: true });
     },
@@ -475,45 +411,6 @@ export default function App() {
     },
     onSuccess: (resource) => {
       queryClient.setQueryData<TaskResource[]>(tasksKey(resource.taskListId), (current = []) => [...current, resource]);
-    },
-    onError: (error) => showError(error, setNotice),
-  });
-
-  const teamCommand = useMutation({
-    mutationFn: async (command: TeamCommand) => {
-      if (!team) throw new Error("当前会话没有 TeamRun");
-      const teamId = team.team.id;
-      switch (command.kind) {
-        case "team-plan":
-          await api.decideTeamPlan(teamId, command.revision, command.decision, command.reason);
-          return;
-        case "candidate-approval":
-          await api.approveCandidate(teamId, command.candidateId, command.decision, command.reason);
-          return;
-        case "resume-attempt":
-          await api.resumeAttempt(teamId, command.attemptId, command.reason, command.acknowledgeUnknownResult);
-          return;
-        case "cancel":
-          await api.cancelTeam(teamId, command.reason);
-          return;
-        case "pause":
-        case "resume":
-          await api.controlTeam(teamId, command.kind, command.reason);
-          return;
-        case "integration":
-          await api.verifyManualIntegration(teamId, command.targetRef);
-          return;
-        case "resolve-integration":
-          await api.resolveTeamIntegration(teamId, command.integrationId, command.action, command.reason);
-          return;
-        case "cleanup":
-          await api.disposeWorktree(teamId, command.worktreeId, "cleanup");
-          return;
-      }
-    },
-    onSuccess: () => {
-      if (selectedId) void queryClient.invalidateQueries({ queryKey: teamsKey(selectedId) });
-      if (taskListId) void queryClient.invalidateQueries({ queryKey: tasksKey(taskListId) });
     },
     onError: (error) => showError(error, setNotice),
   });
@@ -558,7 +455,6 @@ export default function App() {
       content: task.task.metadata?.execution
         ? `继续处理 Task #${task.task.id}：${task.task.subject}。先用 TaskGet 和 AgentRunStatus 检查任务及已有执行；如有保留现场，修正未完成任务后使用 AgentResumeRun，不要重复创建任务或手动把执行中的任务标成完成。`
         : `继续处理 Task #${task.task.id}：${task.task.subject}。先读取 TaskGet，按 description 的完成条件执行，并及时用 TaskUpdate 更新状态。`,
-      useTeam,
       readOnly,
       approvalMode,
       webSearch,
@@ -580,22 +476,7 @@ export default function App() {
       metadata: { approval_mode: approvalMode, read_only: readOnly, web_search_enabled: webSearch, reasoning_effort: reasoningEffort, attachments: attachments.map(({ name, media_type }) => ({ name, media_type })) },
     };
     queryClient.setQueryData<Message[]>(messagesKey(selectedId), (current = []) => [...current, optimistic]);
-    sendRun.mutate({ conversationId: selectedId, content, useTeam, readOnly, webSearch, reasoningEffort, attachments, planMode, approvalMode });
-  };
-
-  const teamPanelProps = {
-    teamEnabled: teamEnabled || Boolean(team?.history_only),
-    team,
-    teamLoading: teamsQuery.isLoading,
-    teamBusy: teamCommand.isPending,
-    teamError: teamsQuery.error ? errorMessage(teamsQuery.error) : teamCommand.error ? errorMessage(teamCommand.error) : undefined,
-    onTeamPlan: (revision: number, decision: "approve" | "reject", reason: string) => teamCommand.mutate({ kind: "team-plan", revision, decision, reason }),
-    onCandidateApproval: (candidateId: string, decision: "approve" | "reject", reason: string) => teamCommand.mutate({ kind: "candidate-approval", candidateId, decision, reason }),
-    onResumeAttempt: (attemptId: string, reason: string, acknowledgeUnknownResult: boolean) => teamCommand.mutate({ kind: "resume-attempt", attemptId, reason, acknowledgeUnknownResult }),
-    onCancelTeam: (reason: string) => teamCommand.mutate({ kind: "cancel", reason }),
-    onVerifyIntegration: (targetRef: string) => teamCommand.mutate({ kind: "integration", targetRef }),
-    onResolveIntegration: (integrationId: string, action: "retry" | "repair" | "resume", reason: string) => teamCommand.mutate({ kind: "resolve-integration", integrationId, action, reason }),
-    onCleanupWorktree: (worktreeId: string) => teamCommand.mutate({ kind: "cleanup", worktreeId }),
+    sendRun.mutate({ conversationId: selectedId, content, readOnly, webSearch, reasoningEffort, attachments, planMode, approvalMode });
   };
 
   return (
@@ -635,33 +516,26 @@ export default function App() {
             onApprovalModeChange={mode => selectedId && changeApprovalMode.mutate({ id: selectedId, mode })} planMode={planMode} planLocked={planningActive} onPlanModeChange={selectPlanMode}
             messageActionBusy={forkConversation.isPending}
             onForkMessage={(message, regenerate) => { if (!forkConversation.isPending) forkConversation.mutate({ message, regenerate }); }}
-            teams={teamsQuery.data} team={team} teamBusy={teamCommand.isPending}
-            teamError={teamsQuery.error ? errorMessage(teamsQuery.error) : teamCommand.error ? errorMessage(teamCommand.error) : undefined}
-            onResumeAttempt={(attemptId, reason, acknowledgeUnknownResult) => teamCommand.mutate({ kind: "resume-attempt", attemptId, reason, acknowledgeUnknownResult })}
-            onResolveIntegration={(integrationId, action, reason) => teamCommand.mutate({ kind: "resolve-integration", integrationId, action, reason })}
-            onTeamPlanDecision={(revision, decision, reason) => teamCommand.mutate({ kind: "team-plan", revision, decision, reason })}
-            onPauseTeam={() => teamCommand.mutate({ kind: "pause", reason: "用户暂停团队，保留工作现场" })}
-            onResumeTeam={() => teamCommand.mutate({ kind: "resume", reason: "用户检查并恢复团队" })}
             planningSnapshot={plansQuery.data} planBusy={planDecision.isPending || exitPlan.isPending}
             planError={planDecision.error ? errorMessage(planDecision.error) : undefined}
             onPlanDecision={(plan, decision) => selectedId && planDecision.mutate({ conversationId: selectedId, plan, decision }, {
               onSuccess: () => { if (decision === "reject") setDraft("请修改方案："); },
             })}
-            todoPanel={!useTeam && !planMode && <PersonalTodoPanel key={selectedId} todos={rootTodos} executionStatus={personalTodoStatus(rootPlan, liveRun)} />}
+            todoPanel={!planMode && <PersonalTodoPanel key={selectedId} todos={rootTodos} executionStatus={personalTodoStatus(rootPlan, liveRun)} />}
             planPanel={<PlanPreview key={selectedId} snapshot={plansQuery.data} busy={sending || planDecision.isPending || exitPlan.isPending || Boolean(liveRun && isRunActive(liveRun.status))}
               error={planDecision.error ? errorMessage(planDecision.error) : undefined}
               onDecision={(plan, decision) => selectedId && planDecision.mutate({ conversationId: selectedId, plan, decision })}
               onExit={() => selectedId && exitPlan.mutate(selectedId)} onRevise={() => setDraft("请修改方案：")} />}
-            onOpenSettings={openModelSettings} key={selectedId} attachments={attachments} onAttachments={setAttachments} teamEnabled={teamEnabled} useTeam={useTeam} onTeamChange={selectTeam} reasoningEffort={reasoningEffort} reasoningOptions={reasoningOptions} reasoningDefault={runtimeQuery.data?.reasoning?.default_level} onReasoningChange={selectReasoning} collaborationSync={collaborationSync} historyRuns={activityQuery.data} historyLoading={activityQuery.isFetching} historyError={activityQuery.isError} readOnly={readOnly} onReadOnlyChange={selectReadOnly} webSearch={webSearch} webSearchAvailable={webSearchAvailable} onWebSearchChange={selectWebSearch} title={selectedConversation?.title} messages={messagesQuery.data ?? []} loading={Boolean(selectedId && messagesQuery.isLoading)} run={liveRun} draft={draft} sending={sending} cancelling={Boolean(runId && cancellingRuns.includes(runId))} approvals={approvalsQuery.data ?? []} approvalBusyIds={decidingApprovals} approvalErrors={approvalErrors} runtimeModel={runtimeQuery.data?.model} teamLeadActive={teamLeadActive} workspace={selectedConversation?.workspace ?? runtimeQuery.data?.workspace} theme={theme} onDraft={setDraft} onSend={send} onCancel={() => runId && cancelRun.mutate(runId)} onApprovalDecision={(approval, decision) => selectedId && decideApproval.mutate({ conversationId: selectedId, targetRunId: approval.run_id, approvalId: approval.id, decision })} onOpenLeft={() => setLeftOpen(true)} onOpenRight={() => setRightOpen(true)} onOpenMcp={() => { setMcpWorkspaceChoice(selectedConversation?.workspace ?? runtimeQuery.data?.workspace); setMcpMessage(undefined); window.location.hash = "settings/mcp"; }} onToggleTheme={cycleTheme} />
+            onOpenSettings={openModelSettings} key={selectedId} attachments={attachments} onAttachments={setAttachments} reasoningEffort={reasoningEffort} reasoningOptions={reasoningOptions} reasoningDefault={runtimeQuery.data?.reasoning?.default_level} onReasoningChange={selectReasoning} collaborationSync={collaborationSync} historyRuns={activityQuery.data} historyLoading={activityQuery.isFetching} historyError={activityQuery.isError} readOnly={readOnly} onReadOnlyChange={selectReadOnly} webSearch={webSearch} webSearchAvailable={webSearchAvailable} onWebSearchChange={selectWebSearch} title={selectedConversation?.title} messages={messagesQuery.data ?? []} loading={Boolean(selectedId && messagesQuery.isLoading)} run={liveRun} draft={draft} sending={sending} cancelling={Boolean(runId && cancellingRuns.includes(runId))} approvals={approvalsQuery.data ?? []} approvalBusyIds={decidingApprovals} approvalErrors={approvalErrors} runtimeModel={runtimeQuery.data?.model} workspace={selectedConversation?.workspace ?? runtimeQuery.data?.workspace} theme={theme} onDraft={setDraft} onSend={send} onCancel={() => runId && cancelRun.mutate(runId)} onApprovalDecision={(approval, decision) => selectedId && decideApproval.mutate({ conversationId: selectedId, targetRunId: approval.run_id, approvalId: approval.id, decision })} onOpenLeft={() => setLeftOpen(true)} onOpenRight={() => setRightOpen(true)} onOpenMcp={() => { setMcpWorkspaceChoice(selectedConversation?.workspace ?? runtimeQuery.data?.workspace); setMcpMessage(undefined); window.location.hash = "settings/mcp"; }} onToggleTheme={cycleTheme} />
         </div>
 
-        <div className="hidden min-h-0 xl:block"><InspectorPanel conversationId={selectedId} run={liveRun} runtime={activeRuntime} personalPlans={personalTodosQuery.data} personalPlansLoading={personalTodosQuery.isLoading} personalPlansError={personalTodosQuery.isError} tasks={tasksQuery.data} tasksLoading={tasksQuery.isLoading} taskBusy={createTask.isPending || Boolean(liveRun && isRunActive(liveRun.status))} taskList={taskListQuery.data} onContinueTask={continueTask} onCreateTask={(input) => createTask.mutate(input)} {...teamPanelProps} /></div>
+        <div className="hidden min-h-0 xl:block"><InspectorPanel conversationId={selectedId} run={liveRun} runtime={activeRuntime} personalPlans={personalTodosQuery.data} personalPlansLoading={personalTodosQuery.isLoading} personalPlansError={personalTodosQuery.isError} tasks={tasksQuery.data} tasksLoading={tasksQuery.isLoading} taskBusy={createTask.isPending || Boolean(liveRun && isRunActive(liveRun.status))} taskList={taskListQuery.data} onContinueTask={continueTask} onCreateTask={(input) => createTask.mutate(input)} /></div>
       </div>
 
       <Drawer open={leftOpen} side="left" onClose={() => setLeftOpen(false)}>
         <ConversationSidebar onOpenSettings={openSettings} mobile conversations={filteredConversations} selectedId={selectedId} search={search} loading={conversationsQuery.isLoading} creating={createConversation.isPending} creatingWorkspace={createConversation.variables} onSearch={setSearch} onSelect={(id) => { setSelectedId(id); setLeftOpen(false); }} onCreateProject={() => { setLeftOpen(false); setWorkspacePickerOpen(true); }} onCreateConversation={(workspace) => createConversation.mutate(workspace)} onArchive={(conversation) => archiveConversation.mutate(conversation)} onDelete={confirmDeleteConversation} deletingId={deleteConversation.isPending ? deleteConversation.variables.id : undefined} onClose={() => setLeftOpen(false)} />
       </Drawer>
-      <Drawer open={rightOpen} side="right" onClose={() => setRightOpen(false)} width="min(90vw, 360px)"><InspectorPanel conversationId={selectedId} mobile run={liveRun} runtime={activeRuntime} personalPlans={personalTodosQuery.data} personalPlansLoading={personalTodosQuery.isLoading} personalPlansError={personalTodosQuery.isError} tasks={tasksQuery.data} tasksLoading={tasksQuery.isLoading} taskBusy={createTask.isPending || Boolean(liveRun && isRunActive(liveRun.status))} taskList={taskListQuery.data} onContinueTask={continueTask} onCreateTask={(input) => createTask.mutate(input)} onClose={() => setRightOpen(false)} {...teamPanelProps} /></Drawer>
+      <Drawer open={rightOpen} side="right" onClose={() => setRightOpen(false)} width="min(90vw, 360px)"><InspectorPanel conversationId={selectedId} mobile run={liveRun} runtime={activeRuntime} personalPlans={personalTodosQuery.data} personalPlansLoading={personalTodosQuery.isLoading} personalPlansError={personalTodosQuery.isError} tasks={tasksQuery.data} tasksLoading={tasksQuery.isLoading} taskBusy={createTask.isPending || Boolean(liveRun && isRunActive(liveRun.status))} taskList={taskListQuery.data} onContinueTask={continueTask} onCreateTask={(input) => createTask.mutate(input)} onClose={() => setRightOpen(false)} /></Drawer>
 
       <WorkspacePicker
         open={workspacePickerOpen}

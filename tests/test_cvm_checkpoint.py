@@ -2,7 +2,6 @@
 from copy import deepcopy
 from dataclasses import asdict
 import json
-from pathlib import Path
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,7 +15,6 @@ from codeagent.events import EventEmitter, ExecutionContext
 from codeagent.lsp.registry import LspConfig
 from codeagent.memory import MemoryConfig
 from codeagent.messages import validate_tool_history
-from codeagent.models import ModelResponse
 from codeagent.permissions import WaitingPermissionBroker
 from codeagent.runtime import CancellationToken
 from codeagent.web.factory import WebAgentFactory
@@ -193,18 +191,6 @@ class CvmWebCheckpointTests(ContractFixture):
             self.assertIn(self.conversation.active_task_list_id, b.metadata["cvm"]["current"]["task_refs"])
         finally:
             scheduler.stop()
-
-    def test_team_planner_explicitly_disables_ordinary_contracts(self):
-        from codeagent.events import CallbackEventSink
-        from codeagent.prompts import PromptMode
-        events = []
-        with patch.object(EnvironmentConfig, "create_model_client", return_value=ScriptedClient([])):
-            agent = self.factory.create(event_emitter=EventEmitter(CallbackEventSink(events.append), context=ExecutionContext(
-                conversation_id=self.conversation.id, run_id="team-planner")), cancellation=CancellationToken(),
-                permission_broker=WaitingPermissionBroker(), root_prompt_mode=PromptMode.TEAM_PLANNER)
-        self.assertEqual(agent.config.cvm.contract, "off")
-        self.assertIsNone(agent.export_cvm_state())
-        self.assertTrue(any(e.type == "cvm.diagnostic" and e.payload["reason"] == "team_contract_not_implemented" for e in events))
 
     def test_factory_binds_only_approved_plan_and_ignores_synthetic_prompt_as_revision(self):
         from codeagent.cvm.state import approved_execution_prompt

@@ -32,11 +32,10 @@ test('resolved and expired approvals have no executable decision buttons',()=>{
  const html=render(h(ApprovalBanner,{approval:approval({expires_at:'2000-01-01T00:00:00Z'}),onDecision:()=>{}}));
  assert.doesNotMatch(html,/<button/);
 });
-test('concurrent member approvals keep independent operation IDs and task attribution',()=>{
- const team={team:{id:'team'},attempts:[{id:'attempt',task_id:'2',agent_id:'worker'}],tasks:[{task:{id:'2',subject:'命令行工具'}}],agents:[{id:'worker',name:'成员二'}]};
- const html=render(h(ApprovalTimeline,{approvals:[approval(),approval({id:'two',team_run_id:'team',attempt_id:'attempt',agent_id:'worker'}),approval({id:'old',status:'allowed'})],teams:[team],busyIds:['one'],errors:{two:'网络异常'},onDecision:()=>{}}));
+test('concurrent member approvals keep independent operation IDs and agent attribution',()=>{
+ const html=render(h(ApprovalTimeline,{approvals:[approval(),approval({id:'two',agent_id:'worker'}),approval({id:'old',status:'allowed'})],busyIds:['one'],errors:{two:'网络异常'},onDecision:()=>{}}));
  assert.match(html,/id="approval-one"/); assert.match(html,/id="approval-two"/);
- assert.match(html,/成员二 · 任务 #2 · 命令行工具/); assert.match(html,/最近授权记录 · 1/);
+ assert.match(html,/worker · 运行/); assert.match(html,/最近授权记录 · 1/);
  assert.equal((html.match(/disabled=""/g)||[]).length,2);
  assert.match(html,/处理未完成：网络异常/);
 });

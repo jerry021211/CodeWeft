@@ -29,8 +29,7 @@
 - `codeagent/web/`：HTTP、持久化宿主、Agent factory。
 - `web/src/features/multiagent/`：前端执行图、成员链路、状态同步和展示规则。
 
-依赖方向是 `multiagent → tasks / runtime / worktrees`。共享模块不能反向依赖
-`legacy/teams`。Web 兼容接入层可以引用旧 Team，使历史会话仍可查看和继续。
+依赖方向是 `multiagent → tasks / runtime / worktrees`。旧 Team 已退役，离线迁移独立于运行时。
 
 原生协作保留固定工具 schema、三条执行路径与普通 Agent 的缓存实现。
 全局要求和报告格式只加入成员任务消息，不改写普通 Agent 的系统前缀。

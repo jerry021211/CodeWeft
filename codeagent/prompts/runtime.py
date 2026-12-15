@@ -87,11 +87,6 @@ class PromptRuntime:
         self._add_template(fragments, "base.core", "core", section="static", required=True)
 
         identity_template = {
-            PromptMode.TEAM_PLANNER: "team_planner",
-            PromptMode.TEAM_LEAD: "team_lead_identity",
-            PromptMode.TEAMMATE_PLAN: "teammate_plan",
-            PromptMode.TEAMMATE_WORK: "teammate_work",
-            PromptMode.TEAMMATE_ANALYSIS: "teammate_analysis",
             PromptMode.SUBAGENT: "subagent",
         }.get(mode, "identity")
         self._add(
@@ -113,7 +108,7 @@ class PromptRuntime:
 
         # Keep verification with implementers, not only the main controller.
         # Tool presence selects relevant guidance; it never grants permission.
-        implementer = mode in {PromptMode.NORMAL, PromptMode.SUBAGENT, PromptMode.TEAMMATE_WORK}
+        implementer = mode in {PromptMode.NORMAL, PromptMode.SUBAGENT}
         if implementer and tools & {"write_file", "edit_file", "bash"}:
             self._add_template(
                 fragments, "base.verification", "verification", section="static", required=True,
@@ -149,7 +144,7 @@ class PromptRuntime:
                 "tool_change",
                 required=single_agent,
             )
-        if "TaskCreate" in tools and mode is not PromptMode.TEAM_PLANNER:
+        if "TaskCreate" in tools:
             self._add_template(fragments, "tools.tasks", "tasks")
         if "todo_write" in tools and "TaskCreate" not in tools:
             self._add_template(fragments, "tools.todo", "todo")

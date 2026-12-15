@@ -18,7 +18,7 @@ import {
   RefreshCcw,
   X,
 } from "lucide-react";
-import type { RuntimeConfig, TeamSnapshot } from "@/types/api";
+import type { RuntimeConfig } from "@/types/api";
 import type { PersonalTodoPlan, TaskList, TaskResource } from "@/types/api";
 import type { RunViewState } from "@/store/runStore";
 import { cx, formatDuration, formatNumber, formatTime, isRunActive, prettyJson, statusLabel } from "@/lib/utils";
@@ -26,8 +26,7 @@ import { EmptyPanel, IconButton, StatusDot } from "@/components/ui";
 import { TaskPlan } from "@/components/TaskPlan";
 import { PersonalTodoPanel } from "@/components/PersonalTodoPanel";
 import { personalTodoStatus } from "@/lib/personalTodoStatus";
-import { TeamPanel } from "@/components/TeamPanel";
-import { TokenUsagePanel, teamUsageForRun } from "@/components/TokenUsagePanel";
+import { TokenUsagePanel } from "@/components/TokenUsagePanel";
 import { ContextMetricsPanel, RunMetricsPanel } from "@/components/RunMetricsPanel";
 import { verificationStatus } from "@/lib/verificationStatus";
 
@@ -46,24 +45,12 @@ type Props = {
   taskList?: TaskList;
   onContinueTask?: (task: TaskResource) => void;
   onCreateTask?: (input: { subject: string; description: string; activeForm?: string }) => void;
-  teamEnabled?: boolean;
-  team?: TeamSnapshot;
-  teamLoading?: boolean;
-  teamBusy?: boolean;
-  teamError?: string;
-  onTeamPlan?: (revision: number, decision: "approve" | "reject", reason: string) => void;
-  onCandidateApproval?: (candidateId: string, decision: "approve" | "reject", reason: string) => void;
-  onResumeAttempt?: (attemptId: string, reason: string, acknowledgeUnknownResult: boolean) => void;
-  onCancelTeam?: (reason: string) => void;
-  onVerifyIntegration?: (targetRef: string) => void;
-  onResolveIntegration?: (integrationId: string, action: "retry" | "repair" | "resume", reason: string) => void;
-  onCleanupWorktree?: (worktreeId: string) => void;
 };
 
-export function InspectorPanel({ conversationId, run, runtime, mobile, onClose, tasks = [], personalPlans = [], personalPlansLoading, personalPlansError, tasksLoading, taskBusy, taskList, onContinueTask, onCreateTask, teamEnabled = false, team, teamLoading, teamBusy, teamError, onTeamPlan, onCandidateApproval, onResumeAttempt, onCancelTeam, onVerifyIntegration, onResolveIntegration, onCleanupWorktree }: Props) {
-  const [tab, setTab] = useState<"run" | "tasks" | "team" | "debug" | "browser">("run");
+export function InspectorPanel({ conversationId, run, runtime, mobile, onClose, tasks = [], personalPlans = [], personalPlansLoading, personalPlansError, tasksLoading, taskBusy, taskList, onContinueTask, onCreateTask }: Props) {
+  const [tab, setTab] = useState<"run" | "tasks" | "debug" | "browser">("run");
   const plans = personalPlans.filter(plan => plan.todos.length > 0 && (
-    plan.owner_id === "agent_root" || plan.run_id === run?.runId || plan.run_id === team?.team.root_run_id
+    plan.owner_id === "agent_root" || plan.run_id === run?.runId
   ));
   return (
     <aside className="flex h-full min-h-0 w-full flex-col border-l border-line bg-surface">
@@ -71,24 +58,23 @@ export function InspectorPanel({ conversationId, run, runtime, mobile, onClose, 
         <div className="flex h-full items-end gap-3">
           <Tab active={tab === "run"} onClick={() => setTab("run")}>运行</Tab>
           <Tab active={tab === "tasks"} onClick={() => setTab("tasks")}>任务</Tab>
-          {teamEnabled && <Tab active={tab === "team"} onClick={() => setTab("team")}>团队</Tab>}
           <Tab active={tab === "browser"} onClick={() => setTab("browser")}>浏览器</Tab>
           <Tab active={tab === "debug"} onClick={() => setTab("debug")}>调试</Tab>
         </div>
         {mobile && onClose && <IconButton label="关闭运行面板" onClick={onClose}><X className="size-4" /></IconButton>}
       </header>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-        {tab === "browser" ? <BrowserPanel key={conversationId} conversationId={conversationId} /> : tab === "run" ? <RunInspector run={run} runtime={runtime} team={team} /> : tab === "tasks" ? <>
+        {tab === "browser" ? <BrowserPanel key={conversationId} conversationId={conversationId} /> : tab === "run" ? <RunInspector run={run} runtime={runtime} /> : tab === "tasks" ? <>
           <div className="space-y-3 px-4 py-5">
             {personalPlansLoading && <p className="text-xs text-ink-muted">正在加载任务进度…</p>}
             {personalPlansError && <p role="alert" className="text-xs text-danger">任务进度加载失败，请刷新重试。</p>}
             {plans.map(plan => <PersonalTodoPanel key={plan.owner_id} todos={plan.todos}
-              executionStatus={personalTodoStatus(plan, run, team)}
-              title={plan.owner_id === "agent_root" ? "当前任务进度" : `${team?.agents.find(agent => agent.id === plan.agent_id)?.name ?? run?.agents[plan.agent_id]?.label ?? "子 Agent"} · 个人步骤`} />)}
+              executionStatus={personalTodoStatus(plan, run)}
+              title={plan.owner_id === "agent_root" ? "当前任务进度" : `${run?.agents[plan.agent_id]?.label ?? "子 Agent"} · 个人步骤`} />)}
             {!personalPlansLoading && !personalPlansError && !plans.length && !tasks.length && <p className="py-6 text-center text-xs text-ink-faint">多阶段工作开始后，这里会显示任务进度。</p>}
           </div>
-          {(tasks.length > 0 || team) && <TaskPlan tasks={tasks} loading={tasksLoading} busy={taskBusy} taskList={taskList} onContinue={onContinueTask ?? (() => undefined)} onCreate={onCreateTask ?? (() => undefined)} />}
-        </> : tab === "team" ? <TeamPanel enabled={teamEnabled} team={team} loading={teamLoading} busy={teamBusy} error={teamError} onTeamPlan={onTeamPlan ?? (() => undefined)} onCandidateApproval={onCandidateApproval ?? (() => undefined)} onResumeAttempt={onResumeAttempt ?? (() => undefined)} onCancel={onCancelTeam ?? (() => undefined)} onVerifyIntegration={onVerifyIntegration ?? (() => undefined)} onResolveIntegration={onResolveIntegration} onCleanupWorktree={onCleanupWorktree ?? (() => undefined)} /> : <DebugInspector run={run} runtime={runtime} />}
+          {tasks.length > 0 && <TaskPlan tasks={tasks} loading={tasksLoading} busy={taskBusy} taskList={taskList} onContinue={onContinueTask ?? (() => undefined)} onCreate={onCreateTask ?? (() => undefined)} />}
+        </> : <DebugInspector run={run} runtime={runtime} />}
       </div>
     </aside>
   );
@@ -98,9 +84,7 @@ function Tab({ active, onClick, children }: { active: boolean; onClick: () => vo
   return <button type="button" onClick={onClick} className={cx("relative h-11 text-xs font-medium transition", active ? "text-ink" : "text-ink-muted hover:text-ink")}><span>{children}</span>{active && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-accent" />}</button>;
 }
 
-function RunInspector({ run, runtime, team }: { run?: RunViewState; runtime?: RuntimeConfig; team?: TeamSnapshot }) {
-  const usageTeam = teamUsageForRun(run, team);
-  if (!run && usageTeam) return <div className="px-4 py-5"><TokenUsagePanel team={usageTeam} /></div>;
+function RunInspector({ run, runtime }: { run?: RunViewState; runtime?: RuntimeConfig }) {
   if (!run) return <EmptyPanel icon={<Activity className="size-5" />} title="没有正在观察的运行" body="发送消息后，这里会汇总进度、Token 和 Agent 状态。" />;
   const activeAction = [...run.actionOrder].reverse().map((id) => run.actions[id]).find((action) => action?.status === "running" || action?.status === "waiting");
   const agents = Object.values(run.agents);
@@ -128,7 +112,7 @@ function RunInspector({ run, runtime, team }: { run?: RunViewState; runtime?: Ru
       </Section>
 
       <Section title="累计 Token 消耗" icon={<Coins className="size-3.5" />}>
-        <TokenUsagePanel run={run} team={usageTeam} model={runtime?.model} />
+        <TokenUsagePanel run={run} model={runtime?.model} />
       </Section>
 
       <Section title="Agent" icon={<GitBranch className="size-3.5" />} count={agents.length}>

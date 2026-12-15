@@ -43,7 +43,6 @@ flowchart LR
 | [`events/`](../codeagent/events)、[`web/`](../codeagent/web) | 事件、SQLite、HTTP API、队列和会话宿主 |
 | [`web/src/`](../web/src) | React 界面、运行记录、任务与文件变化展示 |
 | [`cvm/`](../codeagent/cvm) | 可选任务契约、证据和验证建议；默认关闭 |
-| [`legacy/teams/`](../codeagent/legacy/teams) | 旧 Team 的历史记录与执行兼容 |
 
 ## 三个重要边界
 

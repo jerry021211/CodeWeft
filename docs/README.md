@@ -57,7 +57,7 @@ CVM 默认关闭，验证监督目前只覆盖明确配置的检查范围；它�
 | 主题 | 历史或兼容资料 |
 | --- | --- |
 | 原生协作迁移 | [编排迁移方案](team-orchestration-migration-plan-2026-10-13.md) · [工具拆分记录](native-collaboration-2026-10-13.md) |
-| 旧 Team 会话 | [协作边界](team-collaboration-boundaries.md) · [集成与本地交付](team-managed-integration.md) · [执行观察面板](team-observer.md) |
+| 旧 Team 退役和离线迁移 | [备份、升级和回退](team-retirement.md) · 历史资料 [协作边界](team-collaboration-boundaries.md) · [集成](team-managed-integration.md) · [观察面板](team-observer.md) |
 | 已移除的 Discuss 模式 | [历史研究](discuss-mode.md)；当前入口见 [只读权限](usage-guide.md#只读权限) |
 | 代码检索迭代 | [升级方案](code-search-upgrade-plan-2026-09-29.md) · [首轮实现](code-search-implementation-report-2026-09-29.md) · [第二轮](code-search-round2-report-2026-09-29.md) · [第三轮](code-search-round3-report-2026-09-29.md) · [第四轮](code-search-round4-report-2026-09-29.md) |
 | 上下文与并行设计 | [压缩评测方案](context-compression-evaluation-plan.md) · [压缩预检修复](context-compaction-preflight-fix-20260927.md) · [并行方案](parallel-execution-plan-2026-09-29.md) · [循环保护设计](loop-guard-design.md) |

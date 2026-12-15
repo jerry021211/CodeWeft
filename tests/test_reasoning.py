@@ -26,7 +26,6 @@ from codeagent.web.api import create_app
 from codeagent.web.factory import WebAgentFactory
 from codeagent.web.scheduler import RunScheduler
 from codeagent.web.storage import SQLiteRepository
-from codeagent.legacy.teams.worktrees import WorktreeManagerRegistry
 
 
 BASE = "https://api.deepseek.com/anthropic"
@@ -142,21 +141,6 @@ class ReasoningTests(unittest.TestCase):
             self.assertEqual(factory.env.reasoning_effort, "high")
             child = maximum._create_subagent(EventEmitter(), read_only=True)
             self.assertEqual(child.client.reasoning_effort, "max")
-            root_run = repo.create_run(conversation.id, metadata={"reasoning_effort": "low"})
-            team = repo.create_team_run(conversation_id=conversation.id, root_run_id=root_run.id,
-                                        task_list_id=conversation.active_task_list_id, base_commit="b" * 40)
-            session = repo.list_agent_sessions(team.id, role="lead")[0]
-            repo.update_run_status(root_run.id, "completed")
-            followup = repo.create_run(conversation.id, metadata={"reasoning_effort": "max"})
-            worktrees = WorktreeManagerRegistry(repo, root / "worktrees")
-            for run, expected in [(root_run, "low"), (followup, "max")]:
-                emitter = EventEmitter(context=ExecutionContext(conversation_id=conversation.id, run_id=run.id,
-                                                                agent_id=team.lead_agent_id))
-                with patch("anthropic.Anthropic", return_value=self.sdk()[0]):
-                    lead = factory.create(event_emitter=emitter, cancellation=CancellationToken(),
-                                          permission_broker=WaitingPermissionBroker(), team_session=session,
-                                          worktree_manager=worktrees)
-                self.assertEqual(lead.client.reasoning_effort, expected)
 
     def test_api_scheduler_snapshots_and_validates_effort(self):
         with tempfile.TemporaryDirectory() as directory:

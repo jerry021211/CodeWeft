@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         else None
     )
     memory_access = (
-        MemoryAccessController(runtime_repository.has_active_team_run_for_workspace)
+        MemoryAccessController()
         if runtime_repository is not None
         else None
     )

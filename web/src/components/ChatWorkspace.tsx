@@ -3,7 +3,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, CircleStop, Menu, Monitor, Moon, PanelRight, Plug, Sparkles, Sun, Wifi, WifiOff } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Approval, ApprovalDecision, Message, PlanDocument, PlanningSnapshot, RunEvent, TeamSnapshot } from "@/types/api";
+import type { Approval, ApprovalDecision, Message, PlanDocument, PlanningSnapshot, RunEvent } from "@/types/api";
 import type { RunViewState } from "@/store/runStore";
 import { cx, formatTime, isRunActive, statusLabel } from "@/lib/utils";
 import { getRunAnswer } from "@/lib/runAnswer";
@@ -11,15 +11,12 @@ import { ThinkingProcess } from "@/components/ThinkingProcess";
 import { processAnchors } from "@/lib/conversationProcess";
 import { conversationPlans } from "@/lib/conversationPlans";
 import { PlanMessage } from "@/components/PlanMessage";
-import { TeamConversation } from "@/components/TeamConversation";
 import { NativeCollaboration } from "@/features/multiagent/NativeCollaboration";
 import { rootProcessRun, type CollaborationSync } from "@/features/multiagent/presentation";
-import { isTeamActive, teamStatusLabel, teamExecutionState } from "@/lib/teamPresentation";
 import { ApprovalTimeline } from "@/components/ApprovalBanner";
 import { EmptyPanel, IconButton, Spinner, StatusDot } from "@/components/ui";
 import { UserQuestions } from "@/components/UserQuestions";
 import { ComposerToolbar } from "@/components/ComposerToolbar";
-import { ComposerTeamStatus } from "@/components/ComposerTeamStatus";
 import { AttachmentPicker, type AttachmentPickerHandle } from "@/components/AttachmentPicker";
 import type { Attachment } from "@/types/api";
 import { MessageActions } from "@/components/MessageActions";
@@ -30,15 +27,6 @@ type Props = {
   messageActionBusy?: boolean;
   onForkMessage?: (message: Message, regenerate: boolean) => void;
   collaborationSync?: CollaborationSync;
-  teams?: TeamSnapshot[];
-  team?: TeamSnapshot;
-  teamBusy?: boolean;
-  teamError?: string;
-  onTeamPlanDecision?: (revision: number, decision: "approve" | "reject", reason: string) => void;
-  onPauseTeam?: () => void;
-  onResumeTeam?: () => void;
-  onResumeAttempt?: (id: string, reason: string, acknowledge: boolean) => void;
-  onResolveIntegration?: import("@/components/TeamDeliveryProgress").ResolveIntegration;
   planningSnapshot?: PlanningSnapshot;
   planBusy?: boolean;
   planError?: string;
@@ -64,10 +52,6 @@ type Props = {
   approvalBusyIds?: string[];
   approvalErrors?: Record<string, string>;
   runtimeModel?: string | null;
-  teamLeadActive?: boolean;
-  teamEnabled?: boolean;
-  useTeam?: boolean;
-  onTeamChange?: (enabled: boolean) => void;
   readOnly?: boolean;
   webSearch?: boolean;
   webSearchAvailable?: boolean;
@@ -117,42 +101,24 @@ export function ChatWorkspace(props: Props) {
   const [attachmentsReading, setAttachmentsReading] = useState(false);
   const active = isRunActive(props.run?.status);
   const busy = Boolean(active || props.sending || props.loading || props.approvalSaving);
-  const attachmentDisabled = Boolean(busy || props.useTeam || props.teamLeadActive);
-  const historyOnly = (props.team?.history_only && props.teamLeadActive) ||
-    (props.teamEnabled === false && props.planningSnapshot?.state.mode === "planning" && props.planningSnapshot.state.target === "team");
-  const teamPaused = ["pausing", "paused"].includes(props.team?.team.state ?? "");
-  const teamProgress = teamExecutionState(props.team);
-  const canSend = Boolean(!historyOnly && !busy && !teamPaused && !props.teamBusy && !attachmentsReading && (props.draft.trim() || props.attachments?.length));
+  const attachmentDisabled = Boolean(busy);
+  const canSend = Boolean(!busy && !attachmentsReading && (props.draft.trim() || props.attachments?.length));
   const runs = useMemo(() => ({ ...props.historyRuns, ...(props.run ? { [props.run.runId]: props.run } : {}) }), [props.historyRuns, props.run]);
   const compactionCount = Object.values(runs).reduce((count, run) => count + run.compactions.length, 0);
   const rootRuns = useMemo(() => Object.fromEntries(Object.entries(runs).map(([id, run]) => [id, rootProcessRun(run)])), [runs]);
   const plansByRun = useMemo(() => conversationPlans(props.planningSnapshot?.plans), [props.planningSnapshot?.plans]);
-  const teamsByRun = useMemo(() => {
-    const result: Record<string, TeamSnapshot[]> = {};
-    for (const team of props.teams ?? []) (result[team.team.root_run_id] ??= []).push(team);
-    return result;
-  }, [props.teams]);
-  const anchors = useMemo(() => processAnchors(props.messages, [...new Set([...Object.keys(runs), ...Object.keys(plansByRun), ...Object.keys(teamsByRun)])]), [props.messages, runs, plansByRun, teamsByRun]);
+  const anchors = useMemo(() => processAnchors(props.messages, [...new Set([...Object.keys(runs), ...Object.keys(plansByRun)])]), [props.messages, runs, plansByRun]);
   const process = (id: string) => <Fragment key={id}>
     {rootRuns[id] && <ThinkingProcess run={rootRuns[id]} />}
     {runs[id]?.compactions.map(event => <CompactionNotice key={event.seq} event={event} />)}
     {runs[id] && <NativeCollaboration run={runs[id]} relatedRuns={runs} sync={props.collaborationSync} onContinue={text => { props.onDraft(text); inputRef.current?.focus(); }} />}
     {plansByRun[id]?.map(plan => <PlanMessage key={plan.id} plan={plan}
       current={plan.id === props.planningSnapshot?.state.active_plan_id} busy={busy || props.planBusy}
-      error={props.planError} onDecision={historyOnly ? undefined : props.onPlanDecision} />)}
-    {teamsByRun[id]?.map(team => <TeamConversation key={team.team.id} team={team} busy={props.teamBusy}
-      error={team.team.id === props.team?.team.id ? props.teamError : undefined}
-      onPlanDecision={team.team.id === props.team?.team.id ? props.onTeamPlanDecision : undefined}
-      onPause={team.team.id === props.team?.team.id ? props.onPauseTeam : undefined}
-      onResume={team.team.id === props.team?.team.id ? props.onResumeTeam : undefined}
-      onResolveIntegration={team.team.id === props.team?.team.id ? props.onResolveIntegration : undefined}
-      onResumeAttempt={team.team.id === props.team?.team.id ? props.onResumeAttempt : undefined} />)}
+      error={props.planError} onDecision={props.onPlanDecision} />)}
   </Fragment>;
-  const hasPlans = Object.keys(plansByRun).length > 0 || Object.keys(teamsByRun).length > 0 || Boolean(props.approvals?.length);
+  const hasPlans = Object.keys(plansByRun).length > 0 || Boolean(props.approvals?.length);
   const pendingApprovals = props.approvals?.filter(a => a.status === "pending") ?? [];
   const approvalKey = props.approvals?.map(a => `${a.id}:${a.status}`).join("|");
-  const displayedTeam = props.team && (isTeamActive(props.team) || props.team.team.root_run_id === props.run?.runId) ? props.team : undefined;
-  const teamPresentationKey = props.teams?.map(team => `${team.team.id}:${team.team.state}:${team.sessions.length}`).join("|");
   const awaitingPlan = props.planningSnapshot?.plans.some(plan => plan.id === props.planningSnapshot?.state.active_plan_id
     && plan.run_id === props.run?.runId && plan.status === "submitted");
   const planPresentationKey = props.planningSnapshot?.plans.map(plan => `${plan.id}:${plan.status}`).join("|");
@@ -161,7 +127,7 @@ export function ChatWorkspace(props: Props) {
   useEffect(() => {
     if (!following) return;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [props.messages, answer?.text, props.run?.actionOrder.length, compactionCount, following, planPresentationKey, teamPresentationKey, approvalKey]);
+  }, [props.messages, answer?.text, props.run?.actionOrder.length, compactionCount, following, planPresentationKey, approvalKey]);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -184,11 +150,7 @@ export function ChatWorkspace(props: Props) {
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold text-ink">{props.title || "CodeWeft"}</h1>
           <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-ink-muted">
-            {displayedTeam?.history_only ? <span>旧版团队记录 · 只读</span> : displayedTeam ? <>
-              <StatusDot status={displayedTeam.team.state === "failed" ? "error" : displayedTeam.team.state === "completed" ? "success" : displayedTeam.team.state === "running" && !teamProgress.waitingRecovery ? "running" : "warning"}
-                pulse={displayedTeam.team.state === "running" && !teamProgress.waitingRecovery} />
-              <span>{teamStatusLabel(displayedTeam)}</span>
-            </> : props.run ? (
+            {props.run ? (
               <>
                 <StatusDot status={active ? props.run.status === "waiting_approval" ? "warning" : "running" : props.run.status === "failed" || props.run.status === "interrupted" ? "error" : props.run.status === "completed" ? "success" : "idle"} pulse={active} />
                 <span>{awaitingPlan && !active ? "方案已完成，等待确认" : statusLabel[props.run.status]}</span>
@@ -242,9 +204,8 @@ export function ChatWorkspace(props: Props) {
                   message={{ id: `${props.run?.runId}:stream`, conversation_id: "", role: "assistant", content: answer.text, created_at: props.run?.events.at(-1)?.occurred_at ?? "", status: answer.streaming ? "streaming" : "complete" }}
                 />
               )}
-              <ApprovalTimeline approvals={props.approvals ?? []} teams={props.teams} busyIds={props.approvalBusyIds} errors={props.approvalErrors} onDecision={props.onApprovalDecision} />
+              <ApprovalTimeline approvals={props.approvals ?? []} busyIds={props.approvalBusyIds} errors={props.approvalErrors} onDecision={props.onApprovalDecision} />
               {props.run?.error && <div className="rounded-xl border border-danger/25 bg-danger/5 px-4 py-3 text-xs text-danger">{props.run.error}</div>}
-              {props.teamError && <div role="alert" className="rounded-xl border border-warning/25 bg-warning/5 px-4 py-3 text-xs text-warning">团队状态暂时无法更新：{props.teamError}</div>}
             </div>
           </div>
         )}
@@ -254,16 +215,12 @@ export function ChatWorkspace(props: Props) {
         {!following && (
           <button type="button" onClick={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })} className="mx-auto mb-2 block rounded-full border border-line bg-surface px-3 py-1 text-[10px] text-ink-muted shadow-sm hover:text-ink">回到最新消息</button>
         )}
-        {historyOnly && <p role="status" className="mx-auto max-w-4xl rounded-xl border border-line bg-surface p-4 text-center text-sm text-ink-muted">
-          旧版 Team 已停止执行，历史记录仅供查看。请新建普通会话使用原生协作。
-        </p>}
         <div className="mx-auto max-w-4xl space-y-2">
           {props.planPanel}
           {props.todoPanel}
           {props.run && <UserQuestions key={props.run.runId} runId={props.run.runId} active={active && props.run.status !== "cancelling"} />}
           {pendingApprovals.length > 0 && <button type="button" onClick={() => document.getElementById(`approval-${pendingApprovals[0]?.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className="flex w-full items-center justify-between rounded-xl border border-warning/25 bg-surface px-4 py-2.5 text-xs text-ink-muted"><span role="status" aria-live="polite">有 {pendingApprovals.length} 项操作等待你的确认</span><span className="text-accent">查看授权请求 ↑</span></button>}
-          {!historyOnly && <div className="rounded-[22px] border border-line-strong/70 bg-surface shadow-[0_2px_12px_rgb(0_0_0/0.025)] transition-colors focus-within:border-ink-faint/50">
-          <ComposerTeamStatus team={props.team} busy={props.teamBusy} error={props.teamError} onPause={props.onPauseTeam} onResume={props.onResumeTeam} />
+          <div className="rounded-[22px] border border-line-strong/70 bg-surface shadow-[0_2px_12px_rgb(0_0_0/0.025)] transition-colors focus-within:border-ink-faint/50">
           {props.onAttachments && <AttachmentPicker ref={attachmentRef} hideTrigger value={props.attachments ?? []} onChange={props.onAttachments} onBusyChange={setAttachmentsReading} disabled={attachmentDisabled} />}
           <textarea
             ref={inputRef}
@@ -272,19 +229,19 @@ export function ChatWorkspace(props: Props) {
             onKeyDown={onKeyDown}
             rows={1}
             disabled={busy}
-            placeholder={props.team?.team.state === "pausing" ? "团队正在暂停，等待当前操作退出…" : teamPaused ? "团队已暂停，点击“继续执行”后可发送指令…" : props.cancelling || props.run?.status === "cancelling" ? "正在停止当前运行…" : active ? "Agent 正在工作…" : teamProgress.waitingRecovery ? "团队等待恢复，请先查看恢复事项；也可向 Lead 补充说明…" : props.team?.team.state === "running" ? "团队正在执行，可向 Lead 补充指令…" : props.teamLeadActive ? "向 Root / Lead 发送团队指令…" : props.useTeam ? "描述团队任务，Lead 将拆分任务并提交方案…" : "告诉 CodeWeft 你想做什么…"}
+            placeholder={props.cancelling || props.run?.status === "cancelling" ? "正在停止当前运行…" : active ? "Agent 正在工作…" : "告诉 CodeWeft 你想做什么…"}
             aria-label="发送消息"
             className="scrollbar-thin min-h-[52px] w-full resize-none bg-transparent px-4 pb-2 pt-4 text-base leading-6 text-ink outline-none placeholder:text-ink-faint disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[76px] sm:text-sm"
           />
           <ComposerToolbar approvalMode={props.approvalMode} approvalSaving={props.approvalSaving} onApprovalModeChange={props.onApprovalModeChange} planMode={props.planMode} planLocked={props.planLocked} onPlanModeChange={props.onPlanModeChange} busy={busy} active={active} cancelling={Boolean(props.cancelling || props.run?.status === "cancelling")}
-            sending={props.sending} canSend={canSend} readOnly={props.readOnly} useTeam={props.useTeam} teamEnabled={props.teamEnabled} teamLeadActive={props.teamLeadActive} teamState={teamProgress.waitingRecovery ? "recovery_waiting" : props.team?.team.state}
+              sending={props.sending} canSend={canSend} readOnly={props.readOnly}
             runtimeModel={props.runtimeModel} reasoningEffort={props.reasoningEffort} reasoningOptions={props.reasoningOptions} reasoningDefault={props.reasoningDefault}
             webSearch={props.webSearch} webSearchAvailable={props.webSearchAvailable} attachmentDisabled={attachmentDisabled} attachmentsReading={attachmentsReading}
-            onReadOnlyChange={props.onReadOnlyChange} onTeamChange={props.onTeamChange} onReasoningChange={props.onReasoningChange} onWebSearchChange={props.onWebSearchChange}
+            onReadOnlyChange={props.onReadOnlyChange} onReasoningChange={props.onReasoningChange} onWebSearchChange={props.onWebSearchChange}
             onOpenSettings={props.onOpenSettings} onAttach={props.onAttachments ? () => attachmentRef.current?.open() : undefined} onSend={props.onSend} onCancel={props.onCancel} />
-          </div>}
+          </div>
         </div>
-        {!historyOnly && <p className="mx-auto mt-2 hidden max-w-4xl px-1 text-right text-[10px] text-ink-faint sm:block">Enter 发送 · Shift + Enter 换行</p>}
+        <p className="mx-auto mt-2 hidden max-w-4xl px-1 text-right text-[10px] text-ink-faint sm:block">Enter 发送 · Shift + Enter 换行</p>
         {props.run?.status === "cancelling" && <div className="mt-2 flex items-center justify-center gap-1.5 text-[10px] text-ink-muted"><CircleStop className="size-3" /> 已请求停止，正在等待当前操作退出</div>}
       </div>
     </main>

@@ -15,11 +15,6 @@ class PromptMode(str, Enum):
 
     NORMAL = "normal"
     SUBAGENT = "subagent"
-    TEAM_PLANNER = "team_planner"
-    TEAM_LEAD = "team_lead"
-    TEAMMATE_PLAN = "teammate_plan"
-    TEAMMATE_WORK = "teammate_work"
-    TEAMMATE_ANALYSIS = "teammate_analysis"
 
 
 @dataclass(frozen=True, slots=True)

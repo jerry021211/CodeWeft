@@ -41,10 +41,11 @@ test("API sends saved and run modes explicitly but leaves legacy callers unchang
   };
   try {
     await api.updateConversation("one", { approval_mode: "ask" });
-    await api.createRun("one", "hello", false, false, false, undefined, [], undefined, "auto");
+    await api.createRun("one", "hello", false, false, undefined, [], undefined, "auto");
     await api.createRun("two", "legacy");
     assert.deepEqual(calls[0].body, { approval_mode: "ask" });
     assert.equal(calls[1].body.approvalMode, "auto");
+    assert.equal(Object.hasOwn(calls[1].body, "useTeam"), false);
     assert.equal(Object.hasOwn(calls[2].body, "approvalMode"), false);
   } finally { globalThis.fetch = previous; }
 });

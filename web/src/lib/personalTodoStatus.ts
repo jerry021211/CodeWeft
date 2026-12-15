@@ -1,18 +1,11 @@
-import type { PersonalTodoPlan, RunStatus, TeamSnapshot } from "@/types/api";
+import type { PersonalTodoPlan, RunStatus } from "@/types/api";
 import type { RunViewState } from "@/store/runStore";
 
 export type TodoExecutionStatus = RunStatus | "review" | "paused" | "idle";
 
 /** A recorded in_progress step is not evidence of a currently running Agent. */
-export function personalTodoStatus(plan?: PersonalTodoPlan, run?: RunViewState, team?: TeamSnapshot): TodoExecutionStatus {
+export function personalTodoStatus(plan?: PersonalTodoPlan, run?: RunViewState): TodoExecutionStatus {
   if (!plan) return "idle";
-  const session = team?.sessions.find(item => item.id === plan.owner_id);
-  if (session && team) {
-    if (["cancelled", "failed", "completed"].includes(team.team.state)) return team.team.state as RunStatus;
-    if (["paused", "pausing"].includes(team.team.state)) return "paused";
-    if (["failed", "lost", "suspect"].includes(session.state)) return "interrupted";
-    return session.state === "work" ? "running" : session.state === "starting" ? "queued" : "idle";
-  }
   if (run && plan.owner_id === "agent_root") {
     // A new Run has not adopted the old plan until it writes its own snapshot.
     if (run.runId !== plan.run_id && run.status === "running") return "review";

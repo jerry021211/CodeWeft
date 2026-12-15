@@ -24,7 +24,7 @@
 - [长期记忆：Memory](#长期记忆memory)
 - [上下文压缩与工具结果](#上下文压缩与工具结果)
 - [接入外部 MCP 工具](#接入外部-mcp-工具)
-- [Agent Team（历史兼容）](#agent-team)
+- [Agent Team 退役说明](#agent-team)
 - [运行测试](#运行测试)
 
 ## 当前结构
@@ -49,7 +49,6 @@ codeagent/
   tasks/            # 持久化 Task 领域模型
   multiagent/       # 原生委派、依赖计划执行、检查点、恢复与交付
   runtime/          # 取消、活动监测、运行数据目录与共享验证执行器
-  legacy/teams/     # 旧 Team 的 Session、候选交付、调度与历史恢复兼容
   worktrees/        # 共享 Git 快照、路径范围与文件交付校验
   mcp/              # 外部 MCP Server 配置、连接与工具适配
   recovery/         # 分类、退避、fallback 与续写恢复
@@ -58,8 +57,7 @@ codeagent/
 ```
 
 说明：当前原生多 Agent 使用 `delegate_task`、`delegate_batch`、`execute_plan`，
-由 `multiagent/coordinator.py` 调度原 Task。旧 Team 的 `TeamSupervisor` 在
-`legacy/teams/supervisor.py`，保留旧会话的运行与恢复。新协作不依赖旧 Candidate 流程。
+由 `multiagent/coordinator.py` 调度原 Task。
 模块归属和兼容范围见 [多 Agent 目录整理](multiagent-layout.md)。
 
 ## Web 工作台
@@ -98,7 +96,7 @@ Web 运行时有以下边界：
 - 所有文件和搜索工具限制在当前对话绑定的工作区内，并防止符号链接逃逸。
 - 根任务使用 FIFO 队列，默认最多 4 个会话并行；同一会话只能有一个排队或运行中的
   任务。`CODEAGENT_WEB_MAX_CONCURRENT_RUNS` 可设置正整数并发上限，设为 `1` 恢复
-  串行执行。此上限不包含 Team 内部 worker；不同 Run 不共享可变的 Agent/Tool/CWD 状态。
+  串行执行。不同 Run 不共享可变的 Agent/Tool/CWD 状态。
 - 等待回答、审批或模型重试仍占一个并发名额。多个会话可操作同一项目目录，但项目文件
   仍然共享，涉及重叠修改时应使用独立工作区/worktree。
 - 工作区浏览 API 只列出本机目录名，不读取文件内容，并拒绝 UNC/网络路径。
@@ -129,7 +127,7 @@ Web 运行时有以下边界：
 **只读** 限制工具副作用，批准方案不会解除只读权限；完整流程见 [先出方案](plan-mode.md)。
 
 CLI 和基础 Python SDK 继续使用普通 Agent 的 `subagent`、Todo/Tasks 后端，不自动提供上述 Web 原生委派和方案审批流程。
-旧 Team 只保留历史查看，详见 [历史兼容说明](#agent-team)。
+旧 Team 已退役，详见[迁移说明](#agent-team)。
 
 ## 环境配置
 
@@ -154,7 +152,7 @@ CLI 也可使用 `codeagent --reasoning-effort max "分析这个项目"` 覆盖�
 
 省略或传 `null` 使用环境配置；显式传 `"default"` 覆盖环境配置、恢复官方默认。
 选择会随消息和 Run metadata 持久化，并固定用于本次任务的模型调用、重试和子 Agent；
-Team 成员继承启动任务的选择。摘要、记忆和搜索改写等辅助调用使用官方默认。
+摘要、记忆和搜索改写等辅助调用使用官方默认。
 流式与非流式请求均发送官方 `thinking` / `output_config.effort` 字段。
 推理等级与 `MAX_TOKENS` 独立；输出上限过低仍可能截断高强度推理的响应。
 
@@ -275,9 +273,9 @@ CVM 阶段 1、2 的接入集中在 `codeagent/cvm/integration.py`：
 `CvmToolRecorder` 在每次实际工具尝试的前后采集独立事实包，保留重试和取消结果；
 并行工作线程不直接通知 Hook 或修改父账本。每个 Agent 安装自己的 CVM 观察者，复制
 Hook 时排除绑定父 Agent 的观察者。配置、检查点格式和提示内容保持阶段 1、2 的行为，
-没有增加自动补验证或完成拦截；Team 的 CVM 仍保持关闭。
+没有增加自动补验证或完成拦截。
 
-普通 Agent（含只读权限）和普通子 Agent 默认启用防循环与任务预算，Team 不在本次范围内。
+普通 Agent（含只读权限）和普通子 Agent 默认启用防循环与任务预算。
 保护状态独立于上下文压缩；Web checkpoint 保存状态，循环或预算停止会标记为失败，
 CLI 单次执行返回非零退出码。规则、可调阈值、恢复语义和输入识别限制见
 [防循环与执行预算](loop-guard.md)。
@@ -303,7 +301,7 @@ CODEAGENT_WEB_SEARCH_TIMEOUT=20
 - **SDK**：`create_default_registry(web_search_config=env.web_search_config)`；也可从
   `codeagent.tools.web_search` 导入 `WebSearchConfig` 自行配置。
 
-普通会话（含只读权限）均支持，普通子 Agent 继承父请求的选择；Team 会话暂不支持。
+普通会话（含只读权限）均支持，普通子 Agent 继承父请求的选择。
 关闭时不注册搜索工具，也不会调用 Tavily。这个开关只控制内置搜索工具，并非整个进程的网络隔离：
 模型 API、既有 shell/MCP 工具仍按原配置工作。搜索词会发送给 Tavily，Key 仅保存在服务端配置中。
 每次搜索默认 10 条、最多 10 条，正文最多 48,000 字符，使用 basic 深度；网络错误、限流或额度不足会明确报告，
@@ -352,7 +350,7 @@ CODEAGENT_WEB_SEARCH_TIMEOUT=20
   `{"content":"解释架构","readOnly":true}`，省略时为 `false`。
 
 开启后，`PreToolUse` 在审批和执行前阻止文件/记忆写入、任务更新、委派、未知及外部 MCP
-工具；自动记忆维护暂停，Team 不能启动或接管。读取、搜索、提问和上下文压缩仍可用。
+工具；自动记忆维护暂停。读取、搜索、提问和上下文压缩仍可用。
 Shell 仅允许单个已知只读命令及受支持的选项，不允许管道、重定向和脚本。
 `git diff/log/show` 需要 `--no-ext-diff --no-textconv`。
 
@@ -382,7 +380,7 @@ CLI 和 Web 的主 Agent 可在需求、偏好或关键决策不明确时调用�
 - CLI 在终端显示问题，接受选项编号或自由文本；空输入继续等待，Ctrl+C 中止。
 - Web 在聊天输入区上方显示问题和回答框，点击选项后仍需提交；可用“停止”取消等待。
   问题和回答保存在 SQLite，刷新页面可恢复；服务重启会中断 Run 并取消未回答问题。
-- 只读权限下也可提问；Team 和独立子 Agent 工具池不新增交互入口。
+- 只读权限下也可提问；独立子 Agent 工具池不新增交互入口。
 - 回答作为本次 `ask_user` 的工具结果交回模型，随后继续同一个 Run。
 
 SDK 通过 `create_default_registry(ask_user_fn=handler)` 注入同步回调，签名为
@@ -408,7 +406,7 @@ Web 新普通会话使用个人 `todo_write`，每次成功写入会把完整清
 
 已有独立 Tasks 的历史会话保留原任务工具与依赖校验，避免隐藏旧依赖后无法继续执行。历史 Team 的任务、成员清单和方案保留原记录，不再调度。
 
-个人清单不读文件、不运行命令、不写项目文件。每项只有 `content`、`status`，按数组顺序展示，每次写入完整替换。每个 Agent 的清单独立；Team 成员的个人清单不携带负责人和依赖图。
+个人清单不读文件、不运行命令、不写项目文件。每项只有 `content`、`status`，按数组顺序展示，每次写入完整替换。每个 Agent 的清单独立。
 
 TODO 项只有三个状态：
 
@@ -551,7 +549,7 @@ codeagent/prompts/templates/
 普通 Agent 的身份提示只维护在 `templates/identity.md`；子 Agent 使用
 `templates/subagent.md`。不再通过 `SYSTEM_PROMPT` 环境变量重复配置身份提示。
 
-项目只能通过一个追加文件提供项目级说明，不能覆盖 Root、Lead 或 Teammate 的
+项目只能通过一个追加文件提供项目级说明，不能覆盖 主 Agent 或子 Agent 的
 核心身份和安全规则：
 
 ```text
@@ -621,7 +619,7 @@ RECOVERY_SIDE_QUERY_MAX_RETRIES=2
 
 默认启用两级 Skill Loading：
 
-- 所有项目、工作区及 Team Worktree 共用同一份全局技能库，不扫描项目内的 `.skills`。
+- 所有项目、工作区 共用同一份全局技能库，不扫描项目内的 `.skills`。
 - 启动时扫描 `SKILLS_DIR` 指定的目录，默认是 `CODEAGENT_DATA_DIR/skills`。
 - 相对路径统一相对于 CodeWeft 数据目录解析；也支持指定全局技能库的绝对路径。
 - 每个 skill 放在独立目录中，并提供 `SKILL.md`。
@@ -687,7 +685,7 @@ CLI 和 Web 使用相同的加载规则，切换项目不会切换技能目录�
 
 Markdown 是权威来源，`.retrieval-v1.sqlite3` 是可重建的派生索引。每次查询检查文件清单和
 元数据，通常只重新读取变化文件；默认每 60 秒进行一次按需全文核对（不是后台定时器）。
-索引不可用时降级到内存检索；普通会话只读权限、Team 只读期间及手动搜索均不写索引。
+索引不可用时降级到内存检索；普通会话只读权限及手动搜索均不写索引。
 `memory.selection.completed` 事件分别记录候选、选中、注入和跳过原因，不包含完整查询或记忆正文。
 具体行为、限制和离线数据见 [长期记忆改造说明](memory-retrieval.md)。
 
@@ -701,7 +699,7 @@ Markdown 是权威来源，`.retrieval-v1.sqlite3` 是可重建的派生索引�
 - `remember(name, type, description, content)`：保存稳定、可复用的长期记忆。
 
 记忆按项目保存在 `CODEAGENT_DATA_DIR/workspaces/<workspace-id>/memory/`，不会写入
-用户 Git 工作区或 Team Worktree。每条记忆是一个 markdown 文件；只有存在记忆记录时
+用户 Git 工作区。每条记忆是一个 markdown 文件；只有存在记忆记录时
 才生成 `MEMORY.md` 索引。
 
 推荐记忆内容：
@@ -718,9 +716,7 @@ Markdown 是权威来源，`.retrieval-v1.sqlite3` 是可重建的派生索引�
 - 大段工具输出或大段代码。
 
 普通单 Agent 默认拥有读写 memory 的工具；同步子 Agent 默认只读，确实需要时可通过
-`MEMORY_ALLOW_SUBAGENT_WRITE=true` 开放。任一非终态 Agent Team 存在期间，同一项目的
-Root、Lead 和 Teammate 全部只读；Team 进入终态后 Root 自动恢复写权限。Team 执行结果
-不会在结束后被自动回填进 Memory。
+`MEMORY_ALLOW_SUBAGENT_WRITE=true` 开放。
 
 可配置项：
 
@@ -935,7 +931,7 @@ Chrome 或 Edge，保存后按现有流程「信任此配置 → 连接」。需
 预设启用 `--isolated` 和 `lifecycle: "execution"`，使用临时浏览器环境。第一期及 CLI 的行为如下；Web 中受支持预设已采用下方第二期会话管理：
 
 - 同一项目的同名服务由一次 Agent 执行独占，其他任务收到占用提示。
-- 正常结束、失败、取消或 Team 让出执行时关闭连接；下一次使用重新启动。
+- 正常结束、失败或取消时关闭连接；下一次使用重新启动。
 - 页面、Cookie 和登录状态不跨执行保留；任务结束时窗口关闭。
 - 超时、取消后的远端结果可能未知，系统不会自动重放操作；本次执行的连接停止接收
   新操作，完成清理后才能交给下一任务。清理失败会显示错误并阻止复用。
@@ -978,13 +974,11 @@ Chrome 或 Edge，保存后按现有流程「信任此配置 → 连接」。需
 
 ## Agent Team
 
-旧 Team 已停止新建、调度和自动恢复。请新建普通会话，由 **Agent** 按需使用原生协作。升级后需重启后端，新版本不会接管其他进程中已启动的任务。
+旧 Team 执行器和观察面板已移除。升级前请先停止服务并阅读[备份、迁移和回退指南](team-retirement.md)。
 
-- 历史会话仍可查看团队快照、成员记录、变化历史和集成差异。保留的运行中或暂停状态是历史状态，不代表有成员正在工作。
-- 未结束的旧团队和正在规划的旧团队方案仅供查看。旧方案不会自动转成普通任务。已结束团队所在会话仍可按普通模式发送消息。
-- 旧接口的写请求和 `useTeam=true` 会被拒绝。`TEAM_RUNTIME_ENABLED` 和 `TEAM_WRITE_ENABLED` 无法重新启用旧执行。`TEAM_WORKTREE_ROOT` 仍用于查找历史工作目录。
+- 普通会话历史保留，旧方案不会自动启动。旧客户端访问 /api/teams 或提交 useTeam=true 会收到 HTTP 410。
 - `TEAM_MODEL_RESPONSE_TIMEOUT` 和 `TEAM_MODEL_CALL_TIMEOUT` 仍用于原生协作成员的模型响应和调用期限。
-- 本阶段保留数据库、Git 引用和工作目录。未结束的团队仍可能限制模型设置保存、项目记忆写入及会话删除。请保留原始现场，尤其是未交付的代码和未跟踪文件。
+- 旧团队的成员、候选和交付记录可用历史版本在离线副本上查看。未交付的 Git 版本和工作目录需要单独保管。
 
 ## 运行测试
 

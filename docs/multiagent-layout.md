@@ -2,7 +2,7 @@
 
 [文档导航](README.md) · [项目架构](architecture.md) · [当前协作指南](collaboration.md)
 
-本文说明模块依赖与目录迁移；末尾验收记录对应注明的版本和日期。新用户使用原生协作，旧 Team 的兼容代码仍保留。
+本文说明当前模块依赖。末尾的历史验收记录对应当时的版本。
 
 ## 当前结构
 
@@ -12,42 +12,30 @@ codeagent/
   multiagent/               原生委派、调度、执行日志、恢复、验证与交付
   runtime/validation.py     共享命令执行、取消和诊断
   worktrees/                共享 Git 快照、路径规则、文件校验
-  legacy/teams/             旧 Team 的历史兼容与执行实现
-  web/                     Web 宿主，同时接入新执行与旧记录
+  web/                      Web 宿主和普通会话存储
 web/src/features/multiagent/
                             原生执行图、成员详情和状态核对
 ```
 
 ## 清理内容
 
-原 `codeagent/teams/` 的仍在使用的代码移到 `legacy/teams/`。
-原 `runtime/background.py` 和旧 Attempt Worktree manager 也归入旧 Team，
-不再由通用 runtime / worktrees 包隐式导出。旧 Team 的四个存储/观测模块随之集中。
-删除未使用的 `BackgroundTaskRunner` 别名、旧模块位置和重复的验证/文件校验实现；
-所有应用调用点和测试直接使用新位置，不保留转发文件。
 
 原生验证不再构造 `CandidateService(None, None)`；改用独立 `ValidationRunner`。
-原生文件交付不再引用 `IntegrationService` 的私有方法；新旧执行共用 `worktrees/files.py`。
+原生文件交付使用 worktrees/files.py。
 绑定成员工作目录的方法统一称为 `for_execution_workspace`，不再暗示所有成员属于旧 Team。
 
 ## 保留边界
 
-旧 Team 现在只开放历史查询。首次目录整理时保留的执行、审批和恢复实现仍在源码中，应用已停止调用这些入口。SQLite 记录、候选版本和工作现场保留。当前行为见[旧 Team 兼容说明](collaboration.md#旧-team-兼容说明)。
-
-普通 Agent 的模型客户端、提示词、工具 schema、上下文和缓存算法不变；
-原生三条执行入口及四个管理工具也保持原协议。工具接口精简应另做迁移，
-避免目录整理同时改变检查点和缓存前缀。
-
+旧 Team 执行包与观察器已退役。数据库升级和历史回退见[操作指南](team-retirement.md)。
 没有读取或修改用户运行数据库，没有删除历史任务、Worktree 或生成文件。
 
 ## 验证
 
 `tests/test_multiagent_boundaries.py` 约束原生与共享模块不能导入旧 Team，
 并在独立 Python 进程中核对实际加载模块。共享命令测试在
-`tests/test_validation_runtime.py`；旧 Team 的验证计划测试仍在
-`tests/test_team_validation.py`。
+`tests/test_validation_runtime.py`，旧数据迁移测试在 `tests/test_retire_teams.py`。
 
-其他回归覆盖原生委派/计划/恢复、旧 Team 的集成和恢复、普通 Agent、Task、
+其他回归覆盖原生委派、计划、恢复、普通 Agent、Task、
 权限、事件、Web API、缓存前缀、前端组件测试及 TypeScript/Vite 构建。
 
 本次验证记录（2026-10-14，以下分组包含重复用例，不相加作为唯一测试数）：

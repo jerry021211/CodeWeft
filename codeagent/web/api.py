@@ -27,27 +27,19 @@ try:  # Keep the core/CLI package importable without optional web dependencies.
         UserQuestionResponse,
         ApprovalDecisionRequest,
         ApprovalResponse,
-        AttemptPlanDecisionRequest,
-        AttemptResumeRequest,
         BindTaskListRequest,
-        CandidateReviewRequest,
-        CandidateUserApprovalRequest,
         ConversationResponse,
         CreateConversationRequest,
         ForkConversationRequest,
         CreateRunRequest,
         PlanDecisionRequest,
         CreateRunResponse,
-        CreateTeamPlanRevisionRequest,
-        CreateTeamRunRequest,
         CreateTaskListRequest,
         CreateTaskRequest,
         HealthResponse,
         McpConfigResponse,
         McpServerResponse,
         McpServerActionRequest,
-        ManualIntegrationRequest,
-        IntegrationResolutionRequest,
         MessageResponse,
         RunResponse,
         RuntimeConfigResponse,
@@ -57,13 +49,10 @@ try:  # Keep the core/CLI package importable without optional web dependencies.
         TaskActivityResponse,
         TaskListResponse,
         TaskResourceResponse,
-        TeamCancelRequest,
-        TeamDecisionRequest,
         UpdateConversationRequest,
         UpdateTaskListRequest,
         UpdateTaskRequest,
         WorkspaceListingResponse,
-        WorktreeDispositionRequest,
     )
 except ImportError as exc:  # pragma: no cover - exercised only in a core-only install.
     FastAPI = None  # type: ignore[assignment,misc]
@@ -93,10 +82,6 @@ from codeagent.web.storage import (
 from codeagent.web.workspaces import WorkspaceCatalog
 from codeagent.tasks import TaskActivityRecord, TaskListRecord, TaskResource
 from codeagent.runtime import RuntimeDataPaths
-from codeagent.legacy.teams.supervisor import TeamSupervisor
-from codeagent.legacy.teams import ManualIntegrationVerifier, retirement
-from codeagent.legacy.teams.models import integration_summary
-from codeagent.legacy.teams.worktrees import WorktreeError, WorktreeManagerRegistry
 
 
 _SESSION_COOKIE = "codeagent_session"
@@ -112,7 +97,6 @@ def create_app(
     workspace: str | Path | None = None,
     env: Any | None = None,
     static_dir: str | Path | None = None,
-    team_supervisor: Any | None = None,
 ) -> Any:
     """Build the local-only application with injectable runtime boundaries.
 
@@ -149,9 +133,7 @@ def create_app(
             data_dir=data_paths.root,
         )
         repo.bind_unassigned_workspaces(str(workspace_path))
-        memory_access = MemoryAccessController(
-            repo.has_active_team_run_for_workspace
-        )
+        memory_access = MemoryAccessController()
         if scheduler is None:
             scheduler = RunScheduler(
                 repo,
@@ -178,40 +160,6 @@ def create_app(
 
     static_root = _static_root(static_dir)
     session_token = secrets.token_urlsafe(32)
-    team_enabled = not retirement.HISTORY_ONLY and bool(getattr(runtime_env, "team_runtime_enabled", False))
-    team_write_enabled = team_enabled and bool(getattr(runtime_env, "team_write_enabled", False))
-    if retirement.HISTORY_ONLY:
-        team_supervisor = None
-    configured_worktree_root = getattr(
-        runtime_env, "team_worktree_root", Path(".codeagent-worktrees")
-    )
-    worktrees = WorktreeManagerRegistry(
-        repo, data_paths.worktree_root(configured_worktree_root)
-    )
-    configure_team = getattr(scheduler, "configure_team_runtime", None)
-    if callable(configure_team):
-        configure_team(worktrees)
-    if team_supervisor is None and team_enabled:
-        builder = getattr(scheduler, "create_team_agent", None)
-        lead_runner = getattr(scheduler, "run_team_lead_cycle", None)
-        if callable(builder):
-            team_supervisor = TeamSupervisor(
-                repo,
-                lambda session, attempt, cancellation: builder(
-                    session, attempt, cancellation, worktrees
-                ),
-                enabled=True,
-                write_enabled=team_write_enabled,
-                max_workers=4,
-                model_response_timeout=getattr(runtime_env, "team_model_response_timeout", 300.0),
-                model_call_timeout=getattr(runtime_env, "team_model_call_timeout", 600.0),
-                worktree_manager=worktrees,
-                lead_runner=lead_runner if callable(lead_runner) else None,
-                lead_activity_provider=getattr(scheduler, "team_lead_activities", None),
-                team_lead_control=getattr(scheduler, "control_team_lead", None),
-                validation_permission_check=getattr(scheduler, "authorize_team_validation", None),
-            )
-
     from codeagent.web.timed_scheduler import TimedScheduler
     from codeagent.web.schedule_api import schedule_router
     timed_scheduler = TimedScheduler(repo, scheduler, workspace_catalog)
@@ -222,14 +170,10 @@ def create_app(
         application.state.scheduler = scheduler
         application.state.workspace = workspace_path
         application.state.environment = runtime_env
-        application.state.team_supervisor = team_supervisor
-        application.state.team_worktrees = worktrees
         scheduler.start()
         recover_plans = getattr(scheduler, 'recover_plan_launches', None)
         if callable(recover_plans):
             recover_plans()
-        if team_supervisor is not None:
-            team_supervisor.start()
         timed_scheduler.start()
         try:
             await full_workbench.start_on_wifi()
@@ -239,14 +183,10 @@ def create_app(
             mobile_link.pairing.close()
             timed_scheduler.stop()
             try:
-                if team_supervisor is not None:
-                    team_supervisor.stop()
+                scheduler.stop()
             finally:
-                try:
-                    scheduler.stop()
-                finally:
-                    if owns_repository:
-                        repo.close()
+                if owns_repository:
+                    repo.close()
 
     app = FastAPI(
         title="CodeWeft Coding Workbench",
@@ -271,8 +211,6 @@ def create_app(
     app.include_router(schedule_router(repo, workspace_catalog))
     app.state.workspace = workspace_path
     app.state.environment = runtime_env
-    app.state.team_supervisor = team_supervisor
-    app.state.team_worktrees = worktrees
 
     from codeagent.model_settings import (
         apply_settings, discover_models, public_settings, read_settings,
@@ -402,7 +340,6 @@ def create_app(
 
     @app.exception_handler(StorageConflictError)
     @app.exception_handler(InvalidStateTransitionError)
-    @app.exception_handler(WorktreeError)
     async def conflict_handler(_request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=status.HTTP_409_CONFLICT)
 
@@ -928,36 +865,18 @@ def create_app(
     ) -> CreateRunResponse:
         _require_conversation(repo, conversation_id)
         content = body.content.strip()
-        if retirement.HISTORY_ONLY and (
-            body.useTeam or retirement.team_conversation(repo, conversation_id)
-        ):
-            raise StorageConflictError(retirement.NOTICE)
+        if body.useTeam:
+            raise HTTPException(status_code=410, detail="旧版 Team 已退役，请使用普通会话。")
         if not content and not body.attachments:
             raise HTTPException(status_code=422, detail="Run content cannot be blank.")
         attachments = [item.model_dump() for item in body.attachments]
         if attachments:
             from codeagent.speech import validate_input
-            if body.useTeam or repo.get_active_team_run_for_conversation(conversation_id):
-                raise HTTPException(status_code=422, detail="附件目前支持普通会话；请使用普通会话处理后再交给 Team。")
             try:
                 validate_input(content, attachments, runtime_env)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if body.readOnly and (
-            body.useTeam or repo.get_active_team_run_for_conversation(conversation_id)
-        ):
-            raise HTTPException(status_code=409, detail="只读权限下不能启动或接管正在运行的 Team。")
-        if body.useTeam and not team_enabled:
-            raise HTTPException(
-                status_code=409,
-                detail="Agent Team is disabled by the current Runtime configuration.",
-            )
-        if not team_enabled and repo.get_active_team_run_for_conversation(conversation_id):
-            raise HTTPException(
-                status_code=409,
-                detail="Team 功能已关闭，此会话仍关联未结束的 Team。请新建普通会话；原 Team 记录和现场保持不变。",
-            )
-        options = {"use_team": body.useTeam}
+        options: dict[str, Any] = {}
         if attachments:
             options["attachments"] = attachments
         if body.reasoningEffort is not None:
@@ -967,8 +886,6 @@ def create_app(
         search_config = getattr(runtime_env, "web_search_config", None)
         search_enabled = body.webSearch if body.webSearch is not None else bool(search_config and search_config.enabled)
         if search_enabled:
-            if body.useTeam or repo.get_active_team_run_for_conversation(conversation_id):
-                raise HTTPException(status_code=409, detail="联网搜索目前仅支持普通会话。")
             if not search_config or not search_config.available:
                 raise HTTPException(status_code=422, detail="请先在服务端配置 TAVILY_API_KEY，再开启联网搜索。")
         if body.webSearch is not None or search_enabled:
@@ -998,17 +915,11 @@ def create_app(
         plan = repo.get_planning_revision(plan_id)
         if plan['conversation_id'] != conversation_id:
             raise HTTPException(status_code=404, detail='Plan not found in this conversation')
-        if retirement.HISTORY_ONLY and retirement.team_plan(repo, plan):
-            raise StorageConflictError(retirement.NOTICE)
-        if body.decision == 'approve' and plan['payload'].get('target') == 'team':
-            _require_team_enabled(team_enabled, team_supervisor)
         return scheduler.decide_plan(plan_id, body.contentHash, body.decision)
 
     @app.post('/api/conversations/{conversation_id}/plans/exit')
     def exit_planning(conversation_id: str) -> dict[str, Any]:
         _require_conversation(repo, conversation_id)
-        if retirement.HISTORY_ONLY and retirement.team_conversation(repo, conversation_id):
-            raise StorageConflictError(retirement.NOTICE)
         return scheduler.exit_planning(conversation_id)
 
     @app.get("/api/runs/{run_id}", response_model=RunResponse)
@@ -1157,395 +1068,14 @@ def create_app(
                 "mcp_config": True,
                 "web_search": bool(getattr(getattr(runtime_env, "web_search_config", None), "available", False)),
                 "web_search_default": bool(getattr(getattr(runtime_env, "web_search_config", None), "enabled", False)),
-                "agent_team": team_enabled,
-                "agent_team_write": team_write_enabled,
-                "agent_team_history": retirement.HISTORY_ONLY and bool(repo.list_team_runs()),
             },
         )
 
-    @app.post("/api/teams", status_code=status.HTTP_201_CREATED)
-    def create_team(body: CreateTeamRunRequest) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        run = _require_run(repo, body.rootRunId)
-        conversation = _require_conversation(repo, run.conversation_id)
-        task_list = _require_task_list(repo, body.taskListId)
-        if task_list.workspace != conversation.workspace:
-            raise StorageConflictError(
-                "Team Task list and root conversation must use the same workspace"
-            )
-        repo.validate_team_plan_tasks(
-            task_list.id, body.plan, require_validation_commands=body.integrationMode == "managed",
-        )
-        manager = worktrees.for_workspace(conversation.workspace)
-        inspection = manager.inspect_baseline(body.baseCommit)
-        snapshot = manager.snapshot_local(body.baseCommit) if body.integrationMode == "managed" else None
-        base_commit = snapshot["commit"] if snapshot else inspection.base_commit
-        if inspection.source_dirty and not body.allowDirty and body.integrationMode == "manual":
-            raise StorageConflictError(
-                "Source workspace has uncommitted changes. Confirm allowDirty=true "
-                "after reviewing that those changes will not enter Team Worktrees."
-            )
-        with memory_access.creating_team(conversation.workspace):
-            team = repo.create_team_run(
-                conversation_id=conversation.id,
-                root_run_id=run.id,
-                task_list_id=task_list.id,
-                base_commit=base_commit,
-                integration_mode=body.integrationMode,
-                max_teammates=body.maxTeammates,
-                token_budget=body.tokenBudget,
-                model_call_budget=body.modelCallBudget,
-                deadline_at=body.deadlineAt,
-                metadata={
-                    "manual_integration_only": body.integrationMode == "manual",
-                    "source_dirty_at_creation": inspection.source_dirty,
-                    **(snapshot or {}),
-                },
-            )
-        plan_payload = dict(body.plan)
-        plan_payload["base_commit"] = base_commit
-        plan_payload["integration_mode"] = body.integrationMode
-        plan_payload["teammate_count"] = body.teammateCount
-        plan = repo.create_team_plan_revision(
-            team.id,
-            plan=plan_payload,
-            created_by=team.lead_agent_id,
-            command_id=f"api-create-team-plan:{team.id}:1",
-        )
-        repo.submit_team_plan_revision(
-            team.id,
-            plan.revision,
-            command_id=f"api-submit-team-plan:{team.id}:1",
-        )
-        manager.confirm_baseline(
-            team.id,
-            confirmed_by="user" if inspection.source_dirty else "runtime",
-            allow_dirty=body.allowDirty,
-            command_id=f"api-confirm-team-base:{team.id}",
-        )
-        return _team_snapshot(
-            repo,
-            team.id,
-            allow_code=team_write_enabled,
-        )
-
-    @app.get("/api/teams")
-    def list_teams(
-        conversation_id: str | None = Query(default=None, max_length=200),
-    ) -> list[dict[str, Any]]:
-        teams = repo.list_team_runs()
-        if conversation_id is not None:
-            teams = [item for item in teams if item.conversation_id == conversation_id]
-        return [
-            _team_snapshot(repo, item.id, allow_code=team_write_enabled)
-            for item in teams
-        ]
-
-    @app.get("/api/teams/{team_run_id}")
-    def get_team(team_run_id: str) -> dict[str, Any]:
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.get("/api/teams/{team_run_id}/changes")
-    def get_team_changes(
-        team_run_id: str,
-        after: int = Query(default=0, ge=0),
-        limit: int = Query(default=100, ge=1, le=200),
-        table: str | None = Query(default=None, max_length=80),
-    ) -> dict[str, Any]:
-        return repo.list_team_changes(team_run_id, after=after, limit=limit, table=table)
-
-    @app.get("/api/teams/{team_run_id}/changes/{sequence}")
-    def get_team_change(team_run_id: str, sequence: int) -> dict[str, Any]:
-        page = repo.list_team_changes(team_run_id, seq=sequence)
-        if not page["items"]:
-            raise RecordNotFoundError("Change not found in this Team")
-        return page["items"][0]
-
-    @app.post("/api/teams/{team_run_id}/plans", status_code=status.HTTP_201_CREATED)
-    def create_team_plan_revision(
-        team_run_id: str,
-        body: CreateTeamPlanRevisionRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        team = repo.get_team_run(team_run_id)
-        if team is None:
-            raise RecordNotFoundError(f"TeamRun not found: {team_run_id}")
-        plan_payload = dict(body.plan)
-        plan_payload["kernel_version"] = team.metadata.get("kernel_version", 1)
-        repo.validate_team_plan_tasks(
-            team.task_list_id, plan_payload, require_validation_commands=team.integration_mode == "managed",
-        )
-        plan_payload["base_commit"] = team.base_commit
-        plan_payload["integration_mode"] = team.integration_mode
-        revisions = repo.list_team_plan_revisions(team_run_id)
-        if revisions:
-            plan_payload["teammate_count"] = revisions[-1].plan.get(
-                "teammate_count", team.max_teammates
-            )
-        plan = repo.create_team_plan_revision(
-            team_run_id,
-            plan=plan_payload,
-            created_by=team.lead_agent_id,
-            command_id=body.commandId,
-        )
-        plan = repo.submit_team_plan_revision(
-            team_run_id,
-            plan.revision,
-            command_id=f"submit:{body.commandId}",
-        )
-        return {
-            "plan": plan.to_dict(),
-            "team": _team_snapshot(
-                repo, team_run_id, allow_code=team_write_enabled
-            ),
-        }
-
-    @app.post("/api/teams/{team_run_id}/plans/{revision}/decision")
-    def decide_team_plan(
-        team_run_id: str,
-        revision: int,
-        body: TeamDecisionRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        revision_record = repo.get_team_plan_revision(team_run_id, revision)
-        if revision_record.plan.get('preview_plan_id'):
-            raise HTTPException(status_code=409, detail='请在方案预览中决定此方案，避免重复审批或批准过期版本。')
-        if body.decision == "approve":
-            worktrees.ensure_baseline_ready(team_run_id)
-        # Revision publication and Git integration share the same workspace lock.
-        from codeagent.worktrees.snapshots import exclusive_file
-        manager = worktrees.for_team(team_run_id) if hasattr(worktrees, "for_team") else worktrees
-        with exclusive_file(manager.managed_root / team_run_id / "integration.lock"):
-            repo.decide_team_plan_revision(
-                team_run_id, revision, decision=body.decision, decided_by="user",
-                reason=body.reason, command_id=body.commandId,
-            )
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/attempts/{attempt_id}/plan-decision")
-    def decide_attempt_plan(
-        team_run_id: str,
-        attempt_id: str,
-        body: AttemptPlanDecisionRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Attempt Plans are decided by the Root/Lead. Send guidance in the "
-                "conversation or wait for the Lead Session."
-            ),
-        )
-
-    @app.post("/api/teams/{team_run_id}/attempts/{attempt_id}/resume")
-    def resume_team_attempt(
-        team_run_id: str,
-        attempt_id: str,
-        body: AttemptResumeRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        attempt = repo.get_task_attempt(attempt_id)
-        if attempt.team_run_id != team_run_id:
-            raise RecordNotFoundError(
-                f"Attempt not found in TeamRun: {attempt_id}"
-            )
-        assert team_supervisor is not None
-        team_supervisor.resume_attempt(
-            attempt_id,
-            resumed_by="user",
-            reason=body.reason,
-            command_id=body.commandId,
-            acknowledge_unknown_result=body.acknowledgeUnknownResult,
-        )
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/candidates/{candidate_id}/review")
-    def review_candidate(
-        team_run_id: str,
-        candidate_id: str,
-        body: CandidateReviewRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Candidate semantic review is performed by the Root/Lead. Only a "
-                "separate policy-required user approval is accepted here."
-            ),
-        )
-
-    @app.post("/api/teams/{team_run_id}/candidates/{candidate_id}/approval")
-    def approve_high_risk_candidate(
-        team_run_id: str,
-        candidate_id: str,
-        body: CandidateUserApprovalRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        candidate = repo.get_candidate(candidate_id)
-        if candidate.team_run_id != team_run_id:
-            raise RecordNotFoundError(
-                f"Candidate not found in TeamRun: {candidate_id}"
-            )
-        decided = repo.decide_candidate_user_approval(
-            candidate_id,
-            decision=body.decision,
-            decided_by="user",
-            reason=body.reason,
-            command_id=body.commandId,
-        )
-        return {
-            "candidate": decided.to_dict(),
-            "team": _team_snapshot(
-                repo, team_run_id, allow_code=team_write_enabled
-            ),
-        }
-
-    @app.post("/api/teams/{team_run_id}/pause")
-    def pause_team(team_run_id: str, body: TeamCancelRequest) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        team_supervisor.pause_team(team_run_id, reason=body.reason, command_id=body.commandId)
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/resume")
-    def resume_team(team_run_id: str, body: TeamCancelRequest) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        team_supervisor.resume_team(team_run_id, reason=body.reason, command_id=body.commandId)
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/cancel")
-    def cancel_team(
-        team_run_id: str,
-        body: TeamCancelRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        team_supervisor.cancel_team(team_run_id, reason=body.reason, command_id=body.commandId)
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/manual-integration")
-    def verify_manual_integration(
-        team_run_id: str,
-        body: ManualIntegrationRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        team = repo.get_team_run(team_run_id)
-        if team is None:
-            raise RecordNotFoundError("TeamRun not found")
-        if team.integration_mode == "managed":
-            raise StorageConflictError("Managed Teams use verified local delivery, not manual integration checks")
-        check = ManualIntegrationVerifier(repo).verify(
-            team_run_id,
-            target_ref=body.targetRef,
-            verified_by="user",
-            command_id=body.commandId,
-        )
-        return {
-            "check": check,
-            "team": _team_snapshot(
-                repo, team_run_id, allow_code=team_write_enabled
-            ),
-        }
-
-    @app.get("/api/teams/{team_run_id}/integration-diff")
-    def team_integration_diff(team_run_id: str):
-        team = repo.get_team_run(team_run_id)
-        if team is None:
-            raise RecordNotFoundError("TeamRun not found")
-        if team.integration_mode != "managed":
-            raise StorageConflictError("This Team uses manual integration")
-        from codeagent.worktrees.snapshots import LocalGit
-        manager = worktrees.for_team(team_run_id)
-        diff = LocalGit(manager.source_workspace, manager.managed_root).run(
-            "diff", "--no-ext-diff", "--no-textconv", team.base_commit, team.integration_head, "--").stdout
-        return {"integration_head": team.integration_head, "diff": diff[:2_000_000].decode("utf-8", "replace"),
-                "truncated": len(diff) > 2_000_000}
-
-    @app.post("/api/teams/{team_run_id}/integrations/{integration_id}/resolve")
-    def resolve_team_integration(team_run_id: str, integration_id: str, body: IntegrationResolutionRequest):
-        _require_team_enabled(team_enabled, team_supervisor)
-        if not team_write_enabled:
-            raise StorageConflictError("Team writes are disabled")
-        op = repo.get_team_integration(integration_id)
-        if op["team_run_id"] != team_run_id:
-            raise RecordNotFoundError("Integration not found in this Team")
-        if body.action == "resume":
-            if not body.acknowledgeUnknownResult:
-                raise StorageConflictError("Inspect the retained delivery and acknowledge its unknown result before resuming")
-            from codeagent.legacy.teams.managed_integration import IntegrationService
-            IntegrationService(repo, worktrees).resume_delivery(team_run_id, integration_id, reason=body.reason)
-        else:
-            repo.retry_team_integration(integration_id, actor="user", reason=body.reason, repair=body.action == "repair")
-        return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
-
-    @app.post("/api/teams/{team_run_id}/worktrees/{worktree_id}/disposition")
-    def dispose_worktree(
-        team_run_id: str,
-        worktree_id: str,
-        body: WorktreeDispositionRequest,
-    ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
-        binding = repo.get_worktree_binding(worktree_id)
-        if binding.team_run_id != team_run_id:
-            raise RecordNotFoundError(
-                f"Worktree not found in TeamRun: {worktree_id}"
-            )
-        if body.action == "cleanup":
-            binding = worktrees.cleanup_retained(worktree_id)
-        return binding.to_dict()
-
-    @app.get("/api/teams/{team_run_id}/events")
-    async def stream_team_events(
-        request: Request,
-        team_run_id: str,
-        after: int = Query(default=0, ge=0),
-        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
-    ) -> StreamingResponse:
-        team = repo.get_team_run(team_run_id)
-        if team is None:
-            raise RecordNotFoundError(f"TeamRun not found: {team_run_id}")
-        cursor = max(after, _parse_event_sequence(last_event_id))
-        terminal = {
-            "completed",
-            "closed_with_unmerged_candidates",
-            "failed",
-            "cancelled",
-        }
-
-        async def generate() -> AsyncIterator[str]:
-            nonlocal cursor
-            while True:
-                if await request.is_disconnected():
-                    return
-                events = await asyncio.to_thread(
-                    repo.list_events, team.root_run_id, after_seq=cursor
-                )
-                if not events:
-                    events = await asyncio.to_thread(
-                        repo.wait_for_events,
-                        team.root_run_id,
-                        cursor,
-                        _HEARTBEAT_SECONDS,
-                    )
-                for event in events:
-                    cursor = max(cursor, event.seq)
-                    if event.type.startswith("team.") or event.payload.get(
-                        "team_run_id"
-                    ) == team_run_id:
-                        yield _encode_sse(event.seq, event.type, event.to_dict())
-                current = repo.get_team_run(team_run_id)
-                if current is None or current.state.value in terminal:
-                    return
-                if not events:
-                    yield ": heartbeat\n\n"
-
-        return StreamingResponse(
-            generate(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache, no-transform",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+    @app.api_route("/api/teams", methods=["GET", "POST"], include_in_schema=False)
+    @app.api_route("/api/teams/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+                   include_in_schema=False)
+    def retired_teams():
+        raise HTTPException(status_code=410, detail="旧版 Team 已退役，历史详情请查阅离线备份。")
 
     @app.api_route("/{asset_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa(asset_path: str) -> Response:
@@ -1601,270 +1131,6 @@ def _require_task_list(
     if record is None:
         raise RecordNotFoundError(f"Task list not found: {task_list_id}")
     return record
-
-
-def _require_team_enabled(enabled: bool, supervisor: Any | None) -> None:
-    if retirement.HISTORY_ONLY:
-        raise StorageConflictError(retirement.NOTICE)
-    if not enabled:
-        raise RuntimeError("Agent Team is disabled by TEAM_RUNTIME_ENABLED")
-    if supervisor is None:
-        raise RuntimeError("Agent Team supervisor is unavailable")
-
-
-def _team_snapshot(
-    repository: SQLiteRepository,
-    team_run_id: str,
-    *,
-    allow_code: bool,
-) -> dict[str, Any]:
-    team = repository.get_team_run(team_run_id)
-    if team is None:
-        raise RecordNotFoundError(f"TeamRun not found: {team_run_id}")
-    attempts = repository.list_task_attempts(team_run_id)
-    candidates = repository.list_candidates(team_run_id)
-    worktrees = repository.list_worktree_bindings(team_run_id)
-    tasks = repository.list_task_resources(team.task_list_id)
-    sessions = repository.list_agent_sessions(team_run_id)
-    messages = repository.list_team_messages(team_run_id)
-    usage = repository.aggregate_usage(
-        team_run_id=team.id, include_breakdown=True
-    )
-    return {
-        "history_only": retirement.HISTORY_ONLY,
-        "team": team.to_dict(),
-        "coordination_issues": repository.list_coordination_issues(team_run_id),
-        "base_confirmation": repository.get_team_base_confirmation(team_run_id),
-        "plans": [
-            item.to_dict()
-            for item in repository.list_team_plan_revisions(team_run_id)
-        ],
-        "agents": [item.to_dict() for item in repository.list_team_agents(team_run_id)],
-        "sessions": [
-            item.to_dict() for item in sessions
-        ],
-        "tasks": [item.to_dict(camel_case=True) for item in tasks],
-        "scheduling": [
-            item.to_dict()
-            for item in repository.list_task_scheduling(
-                team_run_id, allow_code=allow_code
-            )
-        ],
-        "attempts": [item.to_dict() for item in attempts],
-        "attempt_plans": [
-            item.to_dict()
-            for attempt in attempts
-            for item in repository.list_attempt_plans(attempt.id)
-        ],
-        "worktrees": [item.to_dict() for item in worktrees],
-        "recoveries": _team_recoveries(
-            repository,
-            attempts=attempts,
-            sessions=sessions,
-            worktrees=worktrees,
-            messages=messages,
-        ),
-        "candidates": [item.to_dict() for item in candidates],
-        "validation_runs": [
-            item.to_dict()
-            for candidate in candidates
-            for item in repository.list_validation_runs(candidate.id)
-        ],
-        "messages": [
-            item.to_dict() for item in messages
-        ],
-        "integration_checks": repository.list_manual_integration_checks(team_run_id),
-        "integrations": [_integration_view(r) for r in repository.list_team_integrations(team_run_id)],
-        "usage": usage,
-        "manual_integration": {
-            "required": team.integration_mode != "managed",
-            "commands": [
-                f"git cherry-pick -x {item.commit_hash}"
-                for item in candidates
-                if item.commit_hash and item.integrated_at is None and team.integration_mode != "managed"
-            ],
-            "automatic_merge": team.integration_mode == "managed",
-        },
-    }
-
-
-def _integration_view(record):
-    """Expose bounded failure evidence, including legacy journals, without writes."""
-    from codeagent.runtime.validation import diagnose
-    view = integration_summary(record)
-    view["validations"] = [dict(v) for v in record.get("validations", [])]
-    for validation in view["validations"]:
-        if validation.get("status") == "passed":
-            continue
-        if not validation.get("output_excerpt"):
-            try:
-                path = Path(validation["output_ref"]).resolve()
-                artifacts = Path(record["worktree_path"]).resolve().parent.parent / "artifacts"
-                path.relative_to(artifacts)
-                with path.open("rb") as stream:
-                    stream.seek(0, 2)
-                    stream.seek(max(0, stream.tell() - 12000))
-                    validation["output_excerpt"] = stream.read().decode("utf-8", "replace")[-6000:]
-            except (OSError, ValueError, KeyError):
-                validation["output_excerpt"] = "日志暂时无法读取，工作现场仍保留。"
-        validation.setdefault("diagnostic", diagnose(validation["status"], validation["output_excerpt"]))
-        if not view["result"].get("diagnostic"):
-            view["result"]["diagnostic"] = validation["diagnostic"]
-    return view
-
-
-def _team_recoveries(
-    repository: SQLiteRepository,
-    *,
-    attempts: list[Any],
-    sessions: list[Any],
-    worktrees: list[Any],
-    messages: list[Any],
-) -> list[dict[str, Any]]:
-    """Build the current recovery UI from durable runtime records."""
-
-    session_by_id = {item.id: item for item in sessions}
-    worktree_by_attempt = {item.attempt_id: item for item in worktrees}
-    recoverable_reasons = {
-        "model_response_timeout",
-        "model_call_timeout",
-        "scope_violation",
-        "unknown_write_result",
-        "protocol_incomplete",
-        "agent_iteration_limit",
-        "agent_runtime_failed",
-        "agent_result_ready",
-        "service_restart",
-    }
-    summaries = {
-        "model_response_timeout": "模型长时间没有有效响应；worker退出后可检查并恢复",
-        "model_call_timeout": "本轮模型调用达到总时限；未执行迟到的工具调用，可检查并恢复",
-        "scope_violation": "Worktree现场需要处理后重新检查",
-        "unknown_write_result": "写操作结果未知，禁止自动重放",
-        "protocol_incomplete": "成员已停止，但尚未成功提交代码成果或任务报告；工作现场已保留",
-        "agent_iteration_limit": "Teammate达到本次最大迭代次数",
-        "agent_runtime_failed": "模型运行失败后需要人工确认继续",
-        "agent_result_ready": "旧版本worker已退出但Attempt尚未完成",
-        "service_restart": "服务重启中断了正在运行的Attempt",
-    }
-    result: list[dict[str, Any]] = []
-    for attempt in attempts:
-        session = session_by_id.get(attempt.session_id)
-        binding = worktree_by_attempt.get(attempt.id)
-        error_type = str((attempt.error or {}).get("type") or "")
-        reason_code = (
-            "unknown_write_result"
-            if attempt.result_unknown and error_type != "service_restart"
-            else str(
-                error_type
-                or (binding.frozen_reason if binding is not None else None)
-                or (session.waiting_reason if session is not None else None)
-                or ""
-            )
-        )
-        if not reason_code or reason_code in {"team_paused", "candidate_review", "runtime_validation"} or reason_code.startswith("waiting_for_lead_answer:"):
-            continue
-        if attempt.state.value not in {"waiting", "orphaned"}:
-            continue
-        executions = repository.list_tool_executions(attempt.id)
-        # A restart must not inherit an unrelated historical submission error.
-        relevant_executions = (
-            [item for item in executions if item.result_unknown]
-            if reason_code in {"service_restart", "unknown_write_result"}
-            else [item for item in executions if item.session_id == attempt.session_id]
-        )
-        tool = next(
-            (
-                item
-                for item in reversed(relevant_executions)
-                if item.result_unknown or item.status in {"failed", "scope_violation"}
-            ),
-            None,
-        )
-        if reason_code == "protocol_incomplete":
-            last_submission = next(
-                (item for item in reversed(relevant_executions)
-                 if item.tool_name in {"team_submit_candidate", "team_submit_report"}),
-                None,
-            )
-            if last_submission is not None and last_submission.status == "failed":
-                tool = last_submission
-        scope_message = next(
-            (
-                item
-                for item in reversed(messages)
-                if item.attempt_id == attempt.id and item.type == "SCOPE_VIOLATION"
-            ),
-            None,
-        )
-        attempted = (
-            str(scope_message.payload.get("attempted") or "")
-            if scope_message is not None and reason_code == "scope_violation"
-            else ""
-        )
-        outside_paths = [
-            item.strip() for item in attempted.split(",") if item.strip()
-        ]
-        submission_failed = bool(
-            reason_code == "protocol_incomplete" and tool is not None
-            and tool.tool_name == "team_submit_candidate" and tool.status == "failed"
-        )
-        if submission_failed:
-            # Older records have only a generic error; do not invent file names.
-            outside_paths = []
-            marker = "Candidate contains files outside the approved write scope: "
-            if marker in str(tool.error or ""):
-                try:
-                    details = json.loads(str(tool.error).split(marker, 1)[1])
-                    paths = details.get("outside_paths") if isinstance(details, dict) else None
-                    if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
-                        outside_paths = paths
-                except (ValueError, TypeError):
-                    pass
-        blocking_checks = ["runtime_recheck_required"]
-        if attempt.result_unknown:
-            blocking_checks.insert(0, "unknown_result_acknowledgement_required")
-        result.append(
-            {
-                "attempt_id": attempt.id,
-                "task_id": attempt.task_id,
-                "agent_id": attempt.agent_id,
-                "reason_code": reason_code,
-                "automatic": bool((attempt.error or {}).get("auto_recoverable")) and not attempt.result_unknown,
-                "summary": (str((attempt.error or {}).get("recheck_error"))
-                    if (attempt.error or {}).get("recheck_error") else
-                    "服务重启后正在自动检查现场，无未完成的写操作" if (attempt.error or {}).get("auto_recoverable")
-                    else "代码成果提交失败，任务已暂停；本地修改仍保留在工作目录中" if submission_failed
-                    else summaries.get(reason_code, reason_code)),
-                "recoverable": reason_code in recoverable_reasons and (
-                    attempt.state.value == "waiting"
-                    or (
-                        attempt.state.value == "orphaned"
-                        and error_type == "service_restart"
-                    )
-                ),
-                "result_unknown": attempt.result_unknown,
-                "tool_name": tool.tool_name if tool is not None else None,
-                "tool_call_id": tool.tool_call_id if tool is not None else None,
-                "tool_status": tool.status if tool is not None else None,
-                "tool_error": tool.error if tool is not None else None,
-                "tool_executed": bool(
-                    tool
-                    and (
-                        tool.result_unknown
-                        or (
-                            tool.status == "scope_violation"
-                            and str(tool.error or "").startswith("Tool changed files")
-                        )
-                    )
-                ),
-                "allowed_scopes": list(binding.write_scopes) if binding else [],
-                "outside_paths": outside_paths,
-                "worktree_path": binding.path if binding else None,
-                "blocking_checks": blocking_checks,
-            }
-        )
-    return result
 
 
 def _visible_run_status(record: RunRecord) -> str:
@@ -1975,7 +1241,6 @@ def _approval_response(record: ApprovalRecord) -> ApprovalResponse:
         expires_at=record.expires_at,
         agent_id=record.metadata.get("agent_id"),
         attempt_id=record.metadata.get("attempt_id"),
-        team_run_id=record.metadata.get("team_run_id"),
         tool_call_id=record.tool_call_id,
     )
 

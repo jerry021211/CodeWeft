@@ -48,3 +48,14 @@ It closes manual and managed runs as cancelled, releases active leases, and mark
 attempts with unknown results. It preserves orphaned leases as evidence. Original task
 owners, dependencies, versions and plan receipts stay in history. Private lists become
 read-only and startup assigns fresh lists. No approval is transferred to another executor.
+
+## 4. Remove runtime dependencies
+
+The Web host, CLI, mobile bridge, scheduler and tool factory no longer instantiate the
+legacy executor. The browser no longer polls its routes. Old Team endpoints and explicit
+`useTeam: true` requests return HTTP 410. Existing messages and ordinary run history
+stay in the application. Inspect detailed member, integration and observer records on
+an isolated copy with the history-only build. Never connect that build to the upgraded store.
+
+Use the offline migration below for an existing v9 store before starting the new runtime.
+Native execution, ordinary Plan Mode, shared task dependencies and model timeouts remain supported.

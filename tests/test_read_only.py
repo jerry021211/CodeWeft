@@ -220,7 +220,7 @@ class ReadOnlyAgentTests(unittest.TestCase):
         self.assertEqual(sent[-1]["content"][-1]["text"], "请实现功能")
 
     def test_fresh_normal_run_has_no_mode_or_permission_notice(self):
-        for mode in (PromptMode.NORMAL, PromptMode.SUBAGENT, PromptMode.TEAM_PLANNER):
+        for mode in (PromptMode.NORMAL, PromptMode.SUBAGENT):
             with self.subTest(mode=mode):
                 client = ScriptedClient(end_turn())
                 agent = self.make_agent(client=client, mode=mode, read_only=False)
@@ -274,11 +274,6 @@ class ReadOnlyAgentTests(unittest.TestCase):
         self.assertIn("Read-only permission", agent.hooks.trigger(
             "PreToolUse", ToolUse("w", "write_file", {"file_path": "x", "content": "x"})
         ))
-
-    def test_team_role_cannot_be_unlocked_by_toggle(self):
-        agent = self.make_agent(mode=PromptMode.TEAM_PLANNER)
-        with self.assertRaises(ValueError):
-            agent.set_read_only(False)
 
     def test_web_factory_restores_history_with_current_mode_and_read_only_memory(self):
         with tempfile.TemporaryDirectory() as directory:

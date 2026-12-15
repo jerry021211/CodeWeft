@@ -41,7 +41,7 @@ class PromptRuntimeTests(unittest.TestCase):
 
     def test_read_only_memory_tools_do_not_advertise_remember(self) -> None:
         runtime = PromptRuntime(workspace=Path.cwd())
-        for mode in (PromptMode.TEAM_LEAD, PromptMode.TEAMMATE_ANALYSIS, PromptMode.TEAMMATE_WORK):
+        for mode in (PromptMode.NORMAL, PromptMode.SUBAGENT):
             result = runtime.assemble(
                 mode=mode,
                 tool_schemas=[{"name": "search_memory"}, {"name": "load_memory"}],
@@ -148,7 +148,7 @@ class PromptRuntimeTests(unittest.TestCase):
                     result = runtime.assemble(mode=mode, tool_schemas=[{"name": n} for n in names])
                     fragments = {item.id for item in result.trace if item.included}
                     expected = mode in {
-                        PromptMode.NORMAL, PromptMode.SUBAGENT, PromptMode.TEAMMATE_WORK,
+                        PromptMode.NORMAL, PromptMode.SUBAGENT,
                     } and bool(set(names) & {"write_file", "bash"})
                     self.assertEqual("base.verification" in fragments, expected)
                     self.assertEqual(load_template("verification") in result.system_prompt, expected)
@@ -195,48 +195,14 @@ class PromptRuntimeTests(unittest.TestCase):
             (root / ".prompts").mkdir()
             instructions = "Project write scope and validation contract. " * 100
             (root / ".prompts/project.md").write_text(instructions, encoding="utf-8")
-            for mode in (PromptMode.SUBAGENT, PromptMode.TEAMMATE_WORK, PromptMode.TEAMMATE_ANALYSIS):
-                with self.subTest(mode=mode):
+            mode = PromptMode.SUBAGENT
+            with self.subTest(mode=mode):
                     normal = PromptRuntime(workspace=root).assemble(mode=mode, tool_schemas=[])
                     self.assertIn(instructions.strip(), normal.system_prompt)
                     static_size = sum(item.chars + 2 for item in normal.trace if item.section == "static") - 2
                     limited = PromptRuntime(workspace=root, config=PromptConfig(static_budget_chars=static_size - 1))
                     with self.assertRaisesRegex(ValueError, "必要片段"):
                         limited.assemble(mode=mode, tool_schemas=[])
-
-    def test_team_roles_receive_distinct_runtime_prompts(self) -> None:
-        runtime = PromptRuntime(workspace=Path.cwd())
-
-        lead = runtime.assemble(
-            mode=PromptMode.TEAM_LEAD,
-            tool_schemas=[{"name": "team_get_status"}],
-        )
-        teammate_plan = runtime.assemble(
-            mode=PromptMode.TEAMMATE_PLAN,
-            tool_schemas=[{"name": "team_submit_attempt_plan"}],
-        )
-        teammate_work = runtime.assemble(
-            mode=PromptMode.TEAMMATE_WORK,
-            tool_schemas=[{"name": "team_submit_candidate"}],
-        )
-        teammate_analysis = runtime.assemble(
-            mode=PromptMode.TEAMMATE_ANALYSIS,
-            tool_schemas=[{"name": "team_submit_analysis_result"}],
-        )
-
-        self.assertIn("Root Agent acting as the Lead", lead.system_prompt)
-        self.assertIn("Runtime owns scheduling", lead.system_prompt)
-        self.assertIn("preparing one assigned code Task", teammate_plan.system_prompt)
-        self.assertIn("remain read-only", teammate_plan.system_prompt)
-        self.assertIn("implementing one assigned code Task", teammate_work.system_prompt)
-        self.assertIn("submit one Candidate", teammate_work.system_prompt)
-        self.assertIn("read-only analysis Task", teammate_analysis.system_prompt)
-        self.assertEqual(next(item.source for item in lead.trace if item.id == "base.identity"),
-                         "templates/team_lead_identity.md")
-        self.assertEqual(
-            next(item.source for item in teammate_plan.trace if item.id == "base.identity"),
-            "templates/teammate_plan.md",
-        )
 
     def test_task_guidance_replaces_todo_guidance(self) -> None:
         runtime = PromptRuntime(workspace=Path.cwd())
@@ -256,39 +222,6 @@ class PromptRuntimeTests(unittest.TestCase):
         self.assertIn("blockedBy", result.system_prompt)
         self.assertIn("subject 和 description", result.system_prompt)
         self.assertNotIn("使用 todo_write", result.system_prompt)
-
-    def test_team_planner_has_distinct_concise_guidance(self) -> None:
-        result = PromptRuntime(workspace=Path.cwd()).assemble(
-            mode=PromptMode.TEAM_PLANNER,
-            tool_schemas=[{"name": "TaskCreate"}, {"name": "TeamPlanSubmit"}],
-        )
-
-        self.assertIn("planning one explicitly requested Agent Team", result.system_prompt)
-        self.assertIn("Keep every Team Task pending and unowned", result.system_prompt)
-        self.assertIn("a rejected revision", result.system_prompt.lower())
-        self.assertIn("immutable; create a new revision", result.system_prompt.lower())
-        self.assertIn("automatically integrates", result.system_prompt.lower())
-        self.assertIn("never pushes to github", result.system_prompt.lower())
-        self.assertNotIn("Perform the work directly", result.system_prompt)
-        self.assertEqual(next(item.source for item in result.trace if item.id == "base.identity"),
-                         "templates/team_planner.md")
-
-    def test_team_planning_allows_small_teams_without_duplicate_design(self) -> None:
-        runtime = PromptRuntime(workspace=Path.cwd())
-        tools = [{"name": "TaskCreate"}, {"name": "TeamPlanSubmit"}]
-        first = runtime.assemble(mode=PromptMode.TEAM_PLANNER, tool_schemas=tools)
-        repeated = runtime.assemble(mode=PromptMode.TEAM_PLANNER, tool_schemas=tools)
-        self.assertEqual(first.prompt_hash, repeated.prompt_hash)
-        self.assertEqual(first.system_prompt, repeated.system_prompt)
-        self.assertIn("one Teammate is valid", first.system_prompt)
-        self.assertIn("not to fill roles", first.system_prompt.replace("\n", " "))
-        self.assertIn("already sufficient specification", first.system_prompt)
-        self.assertIn("code dependencies wait", first.system_prompt)
-        self.assertIn("JSON boolean", first.system_prompt)
-        self.assertIn("short work brief", first.system_prompt)
-        self.assertIn("do not repeat it in Task descriptions", first.system_prompt)
-        self.assertNotIn("consult(", first.system_prompt)
-        self.assertNotIn("delegate(", first.system_prompt)
 
     def test_project_cannot_override_core_template(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

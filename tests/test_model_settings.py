@@ -111,9 +111,8 @@ class ModelSettingsTests(unittest.TestCase):
         self.repo.update_run_status(run.id, "completed")
         self.assertEqual(self.save(self.draft()).status_code, 200)
 
-    def test_unfinished_team_prevents_save(self):
-        with patch.object(self.repo, "list_team_runs", return_value=[SimpleNamespace(state=SimpleNamespace(value="waiting_approval"))]):
-            self.assertEqual(self.save(self.draft()).status_code, 409)
+    def test_save_without_legacy_tables(self):
+        self.assertEqual(self.save(self.draft()).status_code, 200)
 
     def test_invalid_fields_do_not_apply(self):
         for fields in ({"model": " "}, {"base_url": "file:///tmp"}, {"base_url": "https://user:pass@example.com"}, {"max_tokens": 0}, {"input_modalities": []}, {"base_url": "http://localhost:no-port"}):

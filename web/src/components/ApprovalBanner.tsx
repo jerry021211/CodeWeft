@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ShieldAlert, X } from "lucide-react";
-import type { Approval, ApprovalDecision, TeamSnapshot } from "@/types/api";
+import type { Approval, ApprovalDecision } from "@/types/api";
 import { prettyJson } from "@/lib/utils";
 import { approvalPresentation, approvalStatus } from "@/lib/approvalPresentation";
 import { Spinner } from "@/components/ui";
@@ -56,19 +56,15 @@ export function ApprovalBanner({ approval, busy, error, origin, onDecision }: {
     : <details id={`approval-${approval.id}`} className="overflow-hidden rounded-xl border border-line bg-surface"><summary className="cursor-pointer list-none">{header}</summary>{detail}</details>;
 }
 
-export function ApprovalTimeline({ approvals, teams = [], busyIds = [], errors = {}, onDecision }: {
-  approvals: Approval[]; teams?: TeamSnapshot[]; busyIds?: string[]; errors?: Record<string, string>;
+export function ApprovalTimeline({ approvals, busyIds = [], errors = {}, onDecision }: {
+  approvals: Approval[]; busyIds?: string[]; errors?: Record<string, string>;
   onDecision: (approval: Approval, decision: ApprovalDecision) => void;
 }) {
   if (!approvals.length) return null;
   const pending = approvals.filter(a => a.status === "pending");
   const history = approvals.filter(a => a.status !== "pending");
   const render = (approval: Approval) => {
-    const team = teams.find(t => t.team.id === approval.team_run_id);
-    const attempt = team?.attempts.find(a => a.id === approval.attempt_id);
-    const task = team?.tasks.find(t => t.task.id === attempt?.task_id)?.task;
-    const member = team?.agents.find(a => a.id === (approval.agent_id || attempt?.agent_id));
-    const origin = [member?.name || (approval.agent_id ? `成员 ${approval.agent_id}` : "Agent"), task ? `任务 #${task.id} · ${task.subject}` : attempt ? `任务 #${attempt.task_id}` : `运行 ${approval.run_id.slice(-8)}`].join(" · ");
+    const origin = [approval.agent_id || "Agent", "运行 " + approval.run_id.slice(-8)].join(" · ");
     return <ApprovalBanner key={approval.id} approval={approval} origin={origin} busy={busyIds.includes(approval.id)} error={errors[approval.id]} onDecision={decision => onDecision(approval, decision)} />;
   };
   return <section id="conversation-approvals" aria-label="会话审批" className="space-y-3">

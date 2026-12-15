@@ -1,4 +1,4 @@
-"""Project-scoped Memory write coordination for Agent Team runs."""
+"""Project-scoped memory write coordination."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ class MemoryWriteBlocked(RuntimeError):
 
 
 class MemoryAccessPolicy:
-    """Guard Memory writes with a shared project lock and a live Team-state check."""
+    """Guard memory writes with a project lock and access policy."""
 
     def __init__(
         self,
@@ -36,15 +36,15 @@ class MemoryAccessPolicy:
         with self._lock:
             if self._always_read_only or self._active_team():
                 raise MemoryWriteBlocked(
-                    "Memory is read-only while an Agent Team is active"
+                    "Memory is read-only for this project"
                 )
             yield
 
 
 class MemoryAccessController:
-    """Share one Memory/Team creation lock for every project in this process."""
+    """Share a lock for each project in this process."""
 
-    def __init__(self, active_team: Callable[[Path], bool]) -> None:
+    def __init__(self, active_team: Callable[[Path], bool] = lambda _: False) -> None:
         self._active_team = active_team
         self._locks: dict[str, threading.RLock] = {}
         self._guard = threading.Lock()
