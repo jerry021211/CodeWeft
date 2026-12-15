@@ -14,6 +14,7 @@ from codeagent.runtime.cancellation import CancellationToken, CancelledError
 from codeagent.runtime.cancellation import ModelCallTimeout
 from codeagent.runtime.activity import ExecutionActivity, MODEL_TIMEOUT_REASONS
 from codeagent.legacy.teams import (
+    retirement,
     AgentSessionRunner,
     AgentSessionState,
     CandidateService,
@@ -133,7 +134,7 @@ class TeamSupervisor:
         return self.repository.team_max_attempts_per_task
 
     def start(self) -> None:
-        if not self.enabled:
+        if retirement.HISTORY_ONLY or not self.enabled:
             return
         with self._lock:
             if self._thread is not None and self._thread.is_alive():

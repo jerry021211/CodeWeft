@@ -148,6 +148,7 @@ export default function App() {
     if (selectedId) setReadOnlyChoices((current) => ({ ...current, [selectedId]: value }));
   };
   const teamEnabled = Boolean(runtimeQuery.data?.features?.agent_team);
+  const teamHistory = Boolean(runtimeQuery.data?.features?.agent_team_history);
   const plansQuery = useQuery({
     queryKey: ["plans", selectedId], queryFn: () => api.getPlans(selectedId!), enabled: Boolean(selectedId),
     refetchInterval: query => query.state.data?.state.mode === "planning" ? 1000 : 5000,
@@ -156,7 +157,7 @@ export default function App() {
   const teamsQuery = useQuery({
     queryKey: teamsKey(selectedId ?? ""),
     queryFn: () => api.listTeams(selectedId!),
-    enabled: teamEnabled && Boolean(selectedId),
+    enabled: (teamEnabled || teamHistory) && Boolean(selectedId),
     refetchInterval: query => teamEnabled && query.state.data?.some(item => !["completed", "failed", "cancelled", "closed_with_unmerged_candidates"].includes(item.team.state)) ? 1500 : teamEnabled ? 5000 : false,
   });
   const team = useMemo(() => {
@@ -281,7 +282,7 @@ export default function App() {
   }, [queryClient, taskListId]);
 
   useEffect(() => {
-    if (!team?.team.id || !selectedId) return;
+    if (!teamEnabled || !team?.team.id || !selectedId) return;
     const source = new EventSource(api.teamEventStreamUrl(team.team.id), { withCredentials: true });
     const refresh = () => void queryClient.invalidateQueries({ queryKey: teamsKey(selectedId) });
     const refreshTodos = () => void queryClient.invalidateQueries({ queryKey: ["personal-todos", selectedId] });
@@ -305,7 +306,7 @@ export default function App() {
     ];
     eventTypes.forEach((type) => source.addEventListener(type, refresh));
     return () => source.close();
-  }, [queryClient, selectedId, team?.team.id]);
+  }, [queryClient, selectedId, teamEnabled, team?.team.id]);
 
   useEffect(() => {
     if (!runId) return;
@@ -583,7 +584,7 @@ export default function App() {
   };
 
   const teamPanelProps = {
-    teamEnabled,
+    teamEnabled: teamEnabled || Boolean(team?.history_only),
     team,
     teamLoading: teamsQuery.isLoading,
     teamBusy: teamCommand.isPending,

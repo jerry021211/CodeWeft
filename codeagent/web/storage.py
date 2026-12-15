@@ -34,6 +34,7 @@ from codeagent.tasks import (
     TaskResource,
     TaskStatus,
 )
+from codeagent.legacy.teams import retirement
 from codeagent.legacy.teams import (
     AgentSessionCheckpointRecord,
     AgentSessionRecord,
@@ -232,7 +233,8 @@ class SQLiteRepository(TeamCoordinationStorage, TeamLifecycleStorage, TeamIntegr
         self.initialize()
         if recover_incomplete:
             self.mark_incomplete_runs_interrupted()
-            self.recover_incomplete_team_runtime()
+            if not retirement.HISTORY_ONLY:
+                self.recover_incomplete_team_runtime()
             from codeagent.multiagent.executions import ExecutionRepository
             ExecutionRepository(self).recover_interrupted()
 

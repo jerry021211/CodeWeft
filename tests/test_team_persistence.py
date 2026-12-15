@@ -292,6 +292,7 @@ class TeamPersistenceTests(unittest.TestCase):
             self.database,
             recover_incomplete=True,
         )
+        self.repository.recover_incomplete_team_runtime()
 
         sessions = self.repository.list_agent_sessions(self.team.id, role="lead")
         active = [

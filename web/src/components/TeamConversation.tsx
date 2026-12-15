@@ -10,7 +10,7 @@ import { Spinner, StatusDot } from "@/components/ui";
 import { ProcessStep } from "@/components/ThinkingProcess";
 
 export function TeamConversation({ team, busy, error, onPause, onResume, onResolveIntegration, onResumeAttempt, onPlanDecision }: { team: TeamSnapshot; busy?: boolean; error?: string; onPause?: () => void; onResume?: () => void; onResolveIntegration?: ResolveIntegration; onResumeAttempt?: (id: string, reason: string, acknowledge: boolean) => void; onPlanDecision?: (revision: number, decision: "approve" | "reject", reason: string) => void }) {
-  const active = isTeamActive(team);
+  const active = !team.history_only && isTeamActive(team);
   const activity = useTeamActivity(team.team.id, team.team.root_run_id, active);
   const members = useMemo(() => teamMembers(team, activity.events), [team, activity.events]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -24,18 +24,18 @@ export function TeamConversation({ team, busy, error, onPause, onResume, onResol
     <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-4 sm:px-5">
       <Users className="size-4 text-accent" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <h2 className="text-sm font-semibold text-ink">{teamStatusLabel(team)}</h2>
+        <h2 className="text-sm font-semibold text-ink">{team.history_only ? "旧版团队记录 · 只读" : teamStatusLabel(team)}</h2>
         <p className="mt-1 text-xs text-ink-muted">{active ? `${working} 位成员工作中 · ` : ""}已交付 {delivered}/{team.tasks.length} 项任务{team.team.integration_mode === "managed" ? ` · ${integrated} 项代码成果已集成` : ""}</p>
       </div>
-      {team.team.state === "running" && onPause && <button type="button" disabled={busy} onClick={onPause}
+      {!team.history_only && team.team.state === "running" && onPause && <button type="button" disabled={busy} onClick={onPause}
         className="rounded-lg px-2.5 py-1.5 text-xs text-ink-muted hover:bg-surface-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50">{busy ? "正在请求暂停…" : "暂停团队"}</button>}
-      {["paused", "cancelled"].includes(team.team.state) && onResume && <button type="button" disabled={busy} onClick={onResume}
+      {!team.history_only && ["paused", "cancelled"].includes(team.team.state) && onResume && <button type="button" disabled={busy} onClick={onResume}
         className="rounded-lg bg-ink px-3 py-2 text-xs text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50">{busy ? "正在检查工作现场…" : team.team.state === "paused" ? "继续执行" : "检查并恢复"}</button>}
     </header>
     <div className="space-y-2 p-3 sm:p-4">
       {error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">操作未完成：{error}</p>}
-      {team.team.state === "pausing" && <p role="status" className="px-2 text-xs text-warning">已停止分配新任务，正在等待模型、工具和验证退出。完成后可继续执行。</p>}
-      {team.team.state === "paused" && <p role="status" className="px-2 text-xs text-ink-muted">工作目录和任务进度已保留。继续执行前会检查现场，已完成任务不会重新分配。</p>}
+      {!team.history_only && team.team.state === "pausing" && <p role="status" className="px-2 text-xs text-warning">已停止分配新任务，正在等待模型、工具和验证退出。完成后可继续执行。</p>}
+      {!team.history_only && team.team.state === "paused" && <p role="status" className="px-2 text-xs text-ink-muted">工作目录和任务进度已保留。继续执行前会检查现场，已完成任务不会重新分配。</p>}
       {activity.error && <p role="alert" className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">工作记录暂时无法更新，正在重连：{activity.error}</p>}
       {activity.loading && <p className="px-2 text-xs text-ink-muted">正在读取成员工作记录…</p>}
       {!members.length && <p className="px-2 py-3 text-xs text-ink-muted">{active ? "团队已启动，等待成员领取任务。" : "没有成员执行记录。"}</p>}
@@ -95,27 +95,27 @@ export function TeamConversation({ team, busy, error, onPause, onResume, onResol
             return attempt ? `任务 #${attempt.task_id}` : String(id);
           }).join("、")}</p>}
           <details className="mt-3"><summary className="cursor-pointer">查看验证配置及完整记录</summary><pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(plan.plan, null, 2)}</pre></details>
-          {onPlanDecision && <div className="mt-4 flex gap-3">
+          {!team.history_only && onPlanDecision && <div className="mt-4 flex gap-3">
             <button disabled={busy} onClick={() => onPlanDecision(plan.revision, "approve", "用户确认对话中的方案修订")} className="rounded-lg bg-accent px-3 py-2 text-white disabled:opacity-40">确认修订</button>
             <button disabled={busy} onClick={() => onPlanDecision(plan.revision, "reject", "用户保留当前方案")} className="rounded-lg border border-line px-3 py-2 disabled:opacity-40">保留当前方案</button>
           </div>}
         </section>
       ))}
-      <TeamDeliveryProgress team={team} busy={busy} onResolve={onResolveIntegration} />
+      <TeamDeliveryProgress team={team} busy={busy} onResolve={team.history_only ? undefined : onResolveIntegration} />
       {(team.coordination_issues ?? []).filter(issue => issue.status === "open" && !issue.id.startsWith("integration:") && (!team.recoveries.some(r => r.attempt_id === issue.subject_id) || issue.owner !== "user")).map(issue => (
         <div key={issue.id} role="status" className="rounded-xl border border-warning/30 bg-warning/5 p-4 text-sm">
           <div className="font-semibold">任务 #{issue.evidence.task_id} · {issue.evidence.summary}</div>
           <p className="mt-2 text-ink-muted">处理人：{({ lead: "主 Agent", runtime: "系统", user: "你", external: "外部服务" } as Record<string, string>)[issue.owner] ?? issue.owner}</p>
           <p className="mt-1 text-ink-muted">下一步：{issue.evidence.next_step}</p>
           {issue.evidence.error != null && <details className="mt-2"><summary className="cursor-pointer text-xs">查看具体原因</summary><pre className="mt-2 whitespace-pre-wrap break-words text-xs">{typeof issue.evidence.error === "string" ? issue.evidence.error : JSON.stringify(issue.evidence.error, null, 2)}</pre></details>}
-          {issue.owner !== "user" && <p className="mt-1 text-ink-faint">当前不需要你审批，可在下方补充说明。</p>}
+          {!team.history_only && issue.owner !== "user" && <p className="mt-1 text-ink-faint">当前不需要你审批，可在下方补充说明。</p>}
         </div>
       ))}
-      {(team.recoveries ?? []).filter(recovery => !(team.coordination_issues ?? []).some(issue => issue.status === "open" && issue.subject_id === recovery.attempt_id && issue.owner !== "user")).map(recovery => onResumeAttempt ? <RecoveryCard key={recovery.attempt_id} recovery={recovery}
+      {(team.recoveries ?? []).filter(recovery => !(team.coordination_issues ?? []).some(issue => issue.status === "open" && issue.subject_id === recovery.attempt_id && issue.owner !== "user")).map(recovery => !team.history_only && onResumeAttempt ? <RecoveryCard key={recovery.attempt_id} recovery={recovery}
         taskName={team.tasks.find(t => t.task.id === recovery.task_id)?.task.subject}
         teammateName={team.agents.find(a => a.id === recovery.agent_id)?.name} busy={busy} onResume={onResumeAttempt} />
         : <p key={recovery.attempt_id} role="status" className="rounded-lg bg-warning/10 p-3 text-xs">{recovery.summary}</p>)}
-      {attention && !(team.recoveries ?? []).length && <p className="text-xs text-warning">团队配置了人工成果确认，请在团队面板查看成果说明后继续。</p>}
+      {!team.history_only && attention && !(team.recoveries ?? []).length && <p className="text-xs text-warning">团队配置了人工成果确认，请在团队面板查看成果说明后继续。</p>}
       {team.team.integration_mode === "managed" && <p className="flex items-center gap-2 px-2 pt-1 text-[11px] text-ink-faint"><StatusDot status={team.team.state === "completed" ? "success" : "idle"} />集成版本 C{team.team.integration_revision ?? 0} · 任务交付后仍需经过审查、集成与验证</p>}
     </div>
   </section>;

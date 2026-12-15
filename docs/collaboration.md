@@ -112,6 +112,6 @@ CLI 和 Python SDK 的普通运行时仍使用原有 `subagent` 机制：默认�
 
 ## 旧 Team 兼容说明
 
-旧 Team 的历史会话、API、审批、执行和恢复仍保留，代码位于 [`codeagent/legacy/teams/`](../codeagent/legacy/teams)。旧 Team 的 Lead、Attempt、Candidate 与集成版本不是原生协作的操作流程。
+旧 Team 已进入只读阶段。可以查看历史会话、审批记录和集成差异。服务不再新建或调度旧 Team，重启后也不会恢复旧方案和 Lead 会话。历史数据与工作目录保留，兼容代码位于 [`codeagent/legacy/teams/`](../codeagent/legacy/teams)。旧 Team 的 Lead、Attempt、Candidate 与集成版本不是原生协作的操作流程。
 
 查看已有 Team 时使用 [旧协作边界](team-collaboration-boundaries.md)、[旧集成与交付](team-managed-integration.md) 和 [旧观察面板](team-observer.md)。原生模块与共享代码的依赖关系见 [目录说明](multiagent-layout.md)；工具拆分和早期数据导入过程见 [迁移记录](native-collaboration-2026-10-13.md)。

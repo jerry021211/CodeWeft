@@ -149,6 +149,7 @@ class TeamWorktreeTests(unittest.TestCase):
         before = self.repository.get_task_attempt(attempt.id)
         self.repository.close()
         self.repository = SQLiteRepository(self.root / "state.db")
+        self.repository.recover_incomplete_team_runtime()
         self.manager = WorktreeManager(self.repository, self.source, self.root / "managed")
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True, write_enabled=True, worktree_manager=self.manager)
         try:
@@ -170,6 +171,7 @@ class TeamWorktreeTests(unittest.TestCase):
         (Path(binding.path) / "outside.txt").write_text("outside change", encoding="utf-8")
         self.repository.close()
         self.repository = SQLiteRepository(self.root / "state.db")
+        self.repository.recover_incomplete_team_runtime()
         self.manager = WorktreeManager(self.repository, self.source, self.root / "managed")
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True, write_enabled=True, worktree_manager=self.manager)
         try:
@@ -315,6 +317,7 @@ class TeamWorktreeTests(unittest.TestCase):
         self.repository.request_team_pause(self.team.id, reason="pause", command_id="pause")
         self.repository.close()
         self.repository = SQLiteRepository(self.root / "state.db")
+        self.repository.recover_incomplete_team_runtime()
         self.manager = WorktreeManager(self.repository, self.source, self.root / "managed")
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True, worktree_manager=self.manager)
         try:
@@ -1345,6 +1348,7 @@ class TeamWorktreeTests(unittest.TestCase):
         self.repository = SQLiteRepository(
             self.root / "state.db", recover_incomplete=True
         )
+        self.repository.recover_incomplete_team_runtime()
         self.manager = WorktreeManager(
             self.repository, self.source, self.root / "managed"
         )

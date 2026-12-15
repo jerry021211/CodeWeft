@@ -315,6 +315,7 @@ class SchedulerTests(unittest.TestCase):
         scheduler.stop()
         self.assertEqual(factory.selected, [workspace])
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_explicit_team_run_selects_planner_before_first_model_call(self):
         factory = _FakeFactory()
         scheduler = RunScheduler(self.repository, factory)
@@ -346,6 +347,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(factory.plan_modes, [True])
         self.assertEqual(self.repository.planning_state(self.conversation.id)["mode"], "planning")
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_active_team_routes_chat_to_durable_lead_session(self):
         factory = _TeamAwareFactory()
         scheduler = RunScheduler(self.repository, factory)
@@ -404,6 +406,7 @@ class SchedulerTests(unittest.TestCase):
         assistant = self.repository.list_messages(self.conversation.id)[-1]
         self.assertEqual(assistant.metadata["agent_role"], "lead")
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_lead_model_timeout_retains_context_and_allows_new_user_turn(self):
         from codeagent.runtime.activity import ExecutionActivity
         from codeagent.runtime.cancellation import ModelCallTimeout
@@ -469,6 +472,7 @@ class SchedulerTests(unittest.TestCase):
         finally:
             scheduler.stop()
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_lead_text_without_required_decision_is_not_treated_as_review(self):
         factory = _TeamAwareFactory()
         scheduler = RunScheduler(self.repository, factory)
@@ -528,6 +532,7 @@ class SchedulerTests(unittest.TestCase):
         scheduler.stop()
         self.assertEqual(self.repository.get_run(run.id).status, "cancelled")
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_planner_cancel_closes_blocked_model_stream_without_another_chunk(self):
         from codeagent.runtime.activity import ExecutionActivity
 
@@ -566,6 +571,7 @@ class SchedulerTests(unittest.TestCase):
             closed.set()
             scheduler.stop()
 
+    @patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
     def test_empty_non_git_team_workspace_can_plan_without_creating_git(self):
         from codeagent.legacy.teams.worktrees import WorktreeManagerRegistry
 

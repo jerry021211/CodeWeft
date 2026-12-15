@@ -225,6 +225,7 @@ class TeamSupervisorTests(unittest.TestCase):
             supervisor.pause_team(self.team.id, reason="pause", command_id="pause")
             self.repository.close()
             self.repository = SQLiteRepository(self.database)
+            self.repository.recover_incomplete_team_runtime()
             supervisor.repository = self.repository
             with self.repository._transaction() as db:
                 db.execute("UPDATE tasks SET revision = revision + 1 WHERE task_list_id = ? AND id = ?", (self.task_list_id, attempts[1].task_id))
@@ -257,6 +258,7 @@ class TeamSupervisorTests(unittest.TestCase):
         self.repository.request_team_pause(self.team.id, reason="pause", command_id="pause")
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True)
         try:
             self.assertEqual(supervisor.dispatch_once(self.team.id), 0)
@@ -849,6 +851,7 @@ class TeamSupervisorTests(unittest.TestCase):
         )
         self.repository.close()
         self.repository = SQLiteRepository(self.database, recover_incomplete=True)
+        self.repository.recover_incomplete_team_runtime()
 
         recovered = self.repository.get_task_attempt(attempt.id)
         self.assertEqual(recovered.state, TaskAttemptState.WAITING)
@@ -898,6 +901,7 @@ class TeamSupervisorTests(unittest.TestCase):
             risk="low", is_write=False, input={}, worktree_id=None)
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         recovered = self.repository.get_task_attempt(attempt.id)
         self.assertFalse(recovered.result_unknown)
         self.assertTrue(recovered.error["auto_recoverable"])
@@ -923,6 +927,7 @@ class TeamSupervisorTests(unittest.TestCase):
         self.repository.request_team_pause(self.team.id, reason="pause", command_id="pause")
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         recovered = self.repository.get_task_attempt(attempt.id)
         self.assertFalse(recovered.result_unknown)
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True)
@@ -944,6 +949,7 @@ class TeamSupervisorTests(unittest.TestCase):
             risk="medium", is_write=True, input={}, worktree_id=None)
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True)
         try:
             supervisor._recover_safe_restart_attempts(self.team.id)
@@ -955,6 +961,7 @@ class TeamSupervisorTests(unittest.TestCase):
             supervisor.stop()
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         self.assertFalse(self.repository.get_task_attempt(attempt.id).result_unknown)
 
     def test_restart_recheck_failure_remains_visible_and_is_not_retried_every_tick(self):
@@ -964,6 +971,7 @@ class TeamSupervisorTests(unittest.TestCase):
             session_id=session.id, expected_task_revision=task.revision, command_id="claim-changed")
         self.repository.close()
         self.repository = SQLiteRepository(self.database)
+        self.repository.recover_incomplete_team_runtime()
         supervisor = TeamSupervisor(self.repository, lambda *_: None, enabled=True)
         try:
             with patch.object(supervisor, "resume_attempt", side_effect=StorageConflictError("Task revision changed")) as resume:

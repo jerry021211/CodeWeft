@@ -92,6 +92,7 @@ export function TeamPanel({
 
   return (
     <div className="space-y-5 px-4 py-5">
+      {team.history_only && <p className="text-xs text-ink-muted">旧版团队记录 · 只读。以下为停止执行前的状态。</p>}
       <button onClick={() => setObserving(true)} className="w-full rounded-xl border border-accent/30 bg-accent/5 px-3 py-3 text-left text-accent">
         <span className="block text-sm font-semibold">打开执行观察面板</span>
         <span className="mt-1 block text-[11px]">按时间查看流程、通信与数据库字段旧值 → 新值</span>
@@ -99,7 +100,7 @@ export function TeamPanel({
       {observing && <TeamObserver key={team.team.id} team={team} onClose={() => setObserving(false)} />}
       <section className="rounded-2xl border border-line bg-surface-muted p-3.5">
         <div className="flex items-center gap-2">
-          <StatusDot status={teamStatus(team.team.state)} pulse={["running", "waiting_approval"].includes(team.team.state)} />
+          <StatusDot status={teamStatus(team.team.state)} pulse={!team.history_only && ["running", "waiting_approval"].includes(team.team.state)} />
           <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{team.team.state}</span>
           <span className="font-mono text-[9px] text-ink-faint">{team.team.id.slice(0, 10)}</span>
         </div>
@@ -117,7 +118,7 @@ export function TeamPanel({
         </div>}
       </section>
 
-      {(pendingPlan || highRiskApprovals.length > 0) && (
+      {!team.history_only && (pendingPlan || highRiskApprovals.length > 0) && (
         <section>
           <Heading icon={<ShieldCheck className="size-3.5" />} title="需要用户决策" count={(pendingPlan ? 1 : 0) + highRiskApprovals.length} />
           <textarea
@@ -176,7 +177,9 @@ export function TeamPanel({
         <section>
           <Heading icon={<CircleAlert className="size-3.5" />} title="任务恢复与检查" count={team.recoveries.length} />
           <div className="space-y-2">
-            {team.recoveries.map((recovery) => (
+            {team.recoveries.map((recovery) => team.history_only ? (
+              <p key={recovery.attempt_id} className="text-xs text-ink-muted">{recovery.summary}</p>
+            ) : (
               <RecoveryCard
                 key={recovery.attempt_id}
                 recovery={recovery}
@@ -212,7 +215,7 @@ export function TeamPanel({
         </section>
       )}
 
-      <TeamDeliveryProgress team={team} busy={busy} onResolve={onResolveIntegration} />
+      <TeamDeliveryProgress team={team} busy={busy} onResolve={team.history_only ? undefined : onResolveIntegration} />
 
       <TeamSessions team={team} />
 
@@ -252,7 +255,7 @@ export function TeamPanel({
               <div className="mt-1 truncate text-ink-faint" title={worktree.path}>{worktree.path}</div>
               <div className="mt-1 text-ink-muted">写权限：{worktree.write_enabled ? "限定开放" : "关闭"} · {worktree.write_scopes.join(", ") || "仓库级租约"}</div>
               {worktree.frozen_reason && <div className="mt-1 text-warning">{worktree.frozen_reason}</div>}
-              {worktree.state === "retained" && <button type="button" disabled={busy} onClick={() => { if (window.confirm("确认清理已保留的 Worktree 目录？候选分支和提交会保留。")) onCleanupWorktree(worktree.id); }} className="mt-2 rounded-lg border border-danger/30 px-2 py-1 text-danger disabled:opacity-50">用户确认清理目录</button>}
+              {!team.history_only && worktree.state === "retained" && <button type="button" disabled={busy} onClick={() => { if (window.confirm("确认清理已保留的 Worktree 目录？候选分支和提交会保留。")) onCleanupWorktree(worktree.id); }} className="mt-2 rounded-lg border border-danger/30 px-2 py-1 text-danger disabled:opacity-50">用户确认清理目录</button>}
             </div>
           ))}
         </div>
@@ -262,13 +265,13 @@ export function TeamPanel({
         <section>
           <Heading icon={<Check className="size-3.5" />} title="人工集成" count={team.manual_integration.commands.length} />
           <div className="space-y-1.5">{team.manual_integration.commands.map((command) => <code key={command} className="block overflow-x-auto rounded-lg bg-code px-2.5 py-2 text-[9px] text-code-ink">{command}</code>)}</div>
-          <div className="mt-2 flex gap-2"><input value={targetRef} onChange={(event) => setTargetRef(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 font-mono text-[9px] text-ink outline-none" placeholder="已集成目标 ref" /><button type="button" disabled={busy || !targetRef.trim()} onClick={() => onVerifyIntegration(targetRef.trim())} className="rounded-lg bg-accent px-2.5 py-1.5 text-[9px] font-semibold text-white disabled:opacity-50">只读核验</button></div>
+          {!team.history_only && <div className="mt-2 flex gap-2"><input value={targetRef} onChange={(event) => setTargetRef(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 font-mono text-[9px] text-ink outline-none" placeholder="已集成目标 ref" /><button type="button" disabled={busy || !targetRef.trim()} onClick={() => onVerifyIntegration(targetRef.trim())} className="rounded-lg bg-accent px-2.5 py-1.5 text-[9px] font-semibold text-white disabled:opacity-50">只读核验</button></div>}
         </section>
       )}
 
       {(error || hasFailure) && <div className="rounded-xl border border-danger/20 bg-danger/5 p-3 text-[9px] text-danger"><div className="mb-1 flex items-center gap-2 font-semibold"><CircleAlert className="size-3.5" />异常与未知结果</div>{error || prettyJson({ sessions: latestSessions.filter((item) => item.failure || ["failed", "lost"].includes(item.state)), attempts: team.attempts.filter((item) => item.error || item.result_unknown) })}</div>}
 
-      {! ["completed", "failed", "cancelled", "closed_with_unmerged_candidates"].includes(team.team.state) && (
+      {!team.history_only && ! ["completed", "failed", "cancelled", "closed_with_unmerged_candidates"].includes(team.team.state) && (
         <div className="space-y-2">
           <input aria-label="取消 TeamRun 的理由" placeholder="需要取消时，填写取消理由" value={reason} onChange={(event) => setReason(event.target.value)} className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-[10px]" />
           <button type="button" disabled={busy || !reason.trim()} onClick={() => { if (window.confirm("确认结束团队？如果稍后还想继续，请使用对话中的“暂停团队”。")) onCancel(reason.trim()); }} className="flex w-full items-center justify-center gap-2 rounded-xl border border-danger/30 px-3 py-2 text-[10px] text-danger disabled:opacity-40"><X className="size-3.5" />结束团队</button>

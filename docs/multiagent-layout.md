@@ -32,9 +32,7 @@ web/src/features/multiagent/
 
 ## 保留边界
 
-旧 Team 的 HTTP 接口、执行/审批/恢复、SQLite 表、历史记录和工作现场仍可用。
-`web/storage.py` 中仍有旧 Team 方法；Web factory/scheduler/API 仍是兼容接入点。
-因此，这是依赖解耦和结构整理，不是宣布旧 Team 已完全退役。
+旧 Team 现在只开放历史查询。首次目录整理时保留的执行、审批和恢复实现仍在源码中，应用已停止调用这些入口。SQLite 记录、候选版本和工作现场保留。当前行为见[旧 Team 兼容说明](collaboration.md#旧-team-兼容说明)。
 
 普通 Agent 的模型客户端、提示词、工具 schema、上下文和缓存算法不变；
 原生三条执行入口及四个管理工具也保持原协议。工具接口精简应另做迁移，

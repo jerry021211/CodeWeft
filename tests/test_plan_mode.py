@@ -69,6 +69,10 @@ class PlanModeTests(unittest.TestCase):
                 root_prompt_mode=PromptMode.TEAM_PLANNER if team else None, checkpoint=checkpoint)
 
     def team_plan(self):
+        # These fixtures exercise the pre-retirement plan protocol.
+        legacy = patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.repo.set_planning_mode(self.conv.id, 'planning', 'team')
         task = self.repo.create_task(self.conv.active_task_list_id, subject='Implement feature', description=BODY,
             metadata={'kind': 'code', 'write_scopes': ['src'], 'risk_level': 'low',

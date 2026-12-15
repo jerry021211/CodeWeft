@@ -37,7 +37,8 @@ export function PlanPreview({ snapshot, busy, error, onDecision, onExit, onRevis
   const current = snapshot?.plans.find(p => p.id === snapshot.state.active_plan_id);
   const plan = snapshot?.plans.find(p => p.id === selected) ?? current;
   if (!snapshot || (!current && snapshot.state.mode === "off")) return null;
-  const canDecide = plan?.id === current?.id;
+  const historyOnly = snapshot.state.target === "team" || plan?.payload?.target === "team" || Boolean(plan?.team_run_id);
+  const canDecide = !historyOnly && plan?.id === current?.id;
   const button = "rounded-lg border border-line px-3 py-2 text-xs hover:bg-surface-strong disabled:opacity-40";
   const download = () => {
     if (!plan) return;
@@ -51,9 +52,9 @@ export function PlanPreview({ snapshot, busy, error, onDecision, onExit, onRevis
       <div className="min-w-0 flex-1"><p className="truncate text-sm">{current?.title ?? "正在规划方案"}</p>
         <p className="text-xs text-ink-muted">{snapshot.state.target === "team" ? "团队方案" : "实施方案"} · {current ? `第 ${current.revision} 版 · ${labels[current.status]}` : "先调查，再提交预览"}</p></div>
       <button className={button} onClick={() => { setSelected(undefined); setOpen(true); }}>查看方案</button>
-      {current?.status === "rejected" && <button className={`${button} shrink-0`} disabled={busy}
+      {!historyOnly && current?.status === "rejected" && <button className={`${button} shrink-0`} disabled={busy}
         title="取消修改，恢复原方案；恢复后仍需确认才会执行" onClick={() => onDecision(current, "restore")}>取消修改</button>}
-      {!current && <button className={button} disabled={busy} onClick={onExit}>退出规划</button>}
+      {!historyOnly && !current && <button className={button} disabled={busy} onClick={onExit}>退出规划</button>}
     </div>
     {open && <div className="fixed inset-0 z-50 flex justify-end bg-black/25" onClick={() => setOpen(false)}>
       <section ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="方案预览" onClick={event => event.stopPropagation()}

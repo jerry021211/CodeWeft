@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +61,10 @@ class FakeTeamSupervisor:
 @unittest.skipIf(TestClient is None, "FastAPI test dependencies are not installed")
 class TeamApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        # Exercise the original API contracts in isolation until the write handlers are removed.
+        legacy = patch("codeagent.legacy.teams.retirement.HISTORY_ONLY", False)
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
         self.workspace = self.root / "source"
@@ -117,7 +122,8 @@ class TeamApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/health").status_code, 200)
 
     def tearDown(self) -> None:
-        self.client_context.__exit__(None, None, None)
+        if self.client_context is not None:
+            self.client_context.__exit__(None, None, None)
         self.repository.close()
         self.temp_dir.cleanup()
 
@@ -166,7 +172,6 @@ class TeamApiTests(unittest.TestCase):
         self.assertEqual(self.repository.list_team_runs(), [])
 
     def test_managed_plan_rejects_missing_or_malformed_validation_before_snapshot(self) -> None:
-        from unittest.mock import patch
         from codeagent.legacy.teams.worktrees import WorktreeManager
 
         for commands in (None, [], "python -m unittest", [None], [12], [" "]):
@@ -334,10 +339,9 @@ class TeamApiTests(unittest.TestCase):
         self.assertTrue(self.scheduler.started)
         self.assertTrue(self.supervisor.started)
         self.client_context.__exit__(None, None, None)
+        self.client_context = None
         self.assertTrue(self.scheduler.stopped)
         self.assertTrue(self.supervisor.stopped)
-        self.client_context = TestClient(self.app)
-        self.client = self.client_context.__enter__()
 
     def test_user_api_cannot_impersonate_root_lead_reviews(self) -> None:
         snapshot = self._create_team()

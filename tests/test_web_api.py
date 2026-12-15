@@ -318,8 +318,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(body["max_iterations"], 200)
         self.assertTrue(body["features"]["sse"])
         self.assertFalse(body["features"]["agent_team"])
-        disabled = self.client.get("/api/teams")
-        self.assertEqual(disabled.status_code, 503)
+        history = self.client.get("/api/teams")
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json(), [])
 
     def test_discuss_mode_api_and_team_conflict(self) -> None:
         conversation = self.repository.create_conversation(title="Discuss", workspace=str(self.workspace))

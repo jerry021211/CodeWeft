@@ -36,6 +36,20 @@ function workspace(overrides = {}) {
   } finally { client.clear(); }
 }
 
+test("retired Team records never offer to resume or send instructions", () => {
+  for (const state of ["running", "paused", "waiting_approval"]) {
+    const html = workspace({ teamEnabled: false, team: { ...team(state), history_only: true } });
+    assert.match(html, /历史记录仅供查看/);
+    assert.doesNotMatch(html, /暂停团队|继续执行|<textarea|aria-label="发送"/);
+  }
+  const pending = workspace({ teamEnabled: false, team: undefined, teamLeadActive: false,
+    planningSnapshot: { state: { mode: "planning", target: "team" }, plans: [] } });
+  assert.match(pending, /历史记录仅供查看/);
+  const finished = workspace({ teamEnabled: false, teamLeadActive: false,
+    team: { ...team("completed"), history_only: true } });
+  assert.match(finished, /aria-label="发送"/);
+});
+
 test("composer shows live Team progress after planning completes without disabling instructions", () => {
   const html = workspace();
   assert.match(html, /aria-label="输入框团队状态"/);

@@ -28,6 +28,7 @@ from codeagent.runtime.activity import ExecutionActivity
 from codeagent.runtime.cancellation import ModelCallTimeout
 from codeagent.runtime.execution import is_execution_failure
 from codeagent.legacy.teams import (
+    retirement,
     AgentSessionRunner,
     AgentSessionState,
     MessageBus,
@@ -223,8 +224,12 @@ class RunScheduler:
     ) -> RunRecord:
         from codeagent.permissions.policy import validate_approval_mode
         validate_approval_mode(approval_mode)
+        if use_team and retirement.HISTORY_ONLY:
+            raise ValueError(retirement.NOTICE)
         active_team = self.repository.get_active_team_run_for_conversation(conversation_id)
         planning = self.repository.planning_state(conversation_id)
+        if retirement.HISTORY_ONLY and (active_team is not None or retirement.team_planning(planning)):
+            raise StorageConflictError(retirement.NOTICE)
         if approved_plan_id:
             plan_mode = False
         elif active_team is not None:
@@ -431,6 +436,8 @@ class RunScheduler:
         """UI-only authority; model tools cannot call this transition."""
         with self._lock:
             plan = self.repository.get_planning_revision(plan_id)
+            if retirement.HISTORY_ONLY and retirement.team_plan(self.repository, plan):
+                raise StorageConflictError(retirement.NOTICE)
             if decision == 'approve' and plan['status'] == 'started':
                 return self.repository.decide_planning_revision(plan_id, content_hash, decision)
             if self.repository.list_runs(conversation_id=plan['conversation_id'], statuses=list(ACTIVE_RUN_STATUSES), limit=1):
@@ -448,10 +455,14 @@ class RunScheduler:
     def recover_plan_launches(self):
         with self._lock:
             for plan in self.repository.pending_plan_launches():
+                if retirement.HISTORY_ONLY and retirement.team_plan(self.repository, plan):
+                    continue
                 self._launch_plan(plan)
 
     def exit_planning(self, conversation_id):
         with self._lock:
+            if retirement.HISTORY_ONLY and retirement.team_conversation(self.repository, conversation_id):
+                raise StorageConflictError(retirement.NOTICE)
             if self.repository.list_runs(conversation_id=conversation_id, statuses=list(ACTIVE_RUN_STATUSES), limit=1):
                 raise StorageConflictError('请先停止当前执行')
             state = self.repository.planning_state(conversation_id)
@@ -1067,6 +1078,8 @@ class RunScheduler:
             active_team = self.repository.get_active_team_run_for_conversation(
                 job.conversation_id
             )
+            if retirement.HISTORY_ONLY and (job.use_team or active_team is not None):
+                raise StorageConflictError(retirement.NOTICE)
             if active_team is not None:
                 if job.read_only:
                     raise ValueError("A Team became active after this read-only request was queued")

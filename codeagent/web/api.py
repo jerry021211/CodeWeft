@@ -94,7 +94,7 @@ from codeagent.web.workspaces import WorkspaceCatalog
 from codeagent.tasks import TaskActivityRecord, TaskListRecord, TaskResource
 from codeagent.runtime import RuntimeDataPaths
 from codeagent.legacy.teams.supervisor import TeamSupervisor
-from codeagent.legacy.teams import ManualIntegrationVerifier
+from codeagent.legacy.teams import ManualIntegrationVerifier, retirement
 from codeagent.legacy.teams.models import integration_summary
 from codeagent.legacy.teams.worktrees import WorktreeError, WorktreeManagerRegistry
 
@@ -178,8 +178,10 @@ def create_app(
 
     static_root = _static_root(static_dir)
     session_token = secrets.token_urlsafe(32)
-    team_enabled = bool(getattr(runtime_env, "team_runtime_enabled", False))
-    team_write_enabled = bool(getattr(runtime_env, "team_write_enabled", False))
+    team_enabled = not retirement.HISTORY_ONLY and bool(getattr(runtime_env, "team_runtime_enabled", False))
+    team_write_enabled = team_enabled and bool(getattr(runtime_env, "team_write_enabled", False))
+    if retirement.HISTORY_ONLY:
+        team_supervisor = None
     configured_worktree_root = getattr(
         runtime_env, "team_worktree_root", Path(".codeagent-worktrees")
     )
@@ -926,6 +928,10 @@ def create_app(
     ) -> CreateRunResponse:
         _require_conversation(repo, conversation_id)
         content = body.content.strip()
+        if retirement.HISTORY_ONLY and (
+            body.useTeam or retirement.team_conversation(repo, conversation_id)
+        ):
+            raise StorageConflictError(retirement.NOTICE)
         if not content and not body.attachments:
             raise HTTPException(status_code=422, detail="Run content cannot be blank.")
         attachments = [item.model_dump() for item in body.attachments]
@@ -992,6 +998,8 @@ def create_app(
         plan = repo.get_planning_revision(plan_id)
         if plan['conversation_id'] != conversation_id:
             raise HTTPException(status_code=404, detail='Plan not found in this conversation')
+        if retirement.HISTORY_ONLY and retirement.team_plan(repo, plan):
+            raise StorageConflictError(retirement.NOTICE)
         if body.decision == 'approve' and plan['payload'].get('target') == 'team':
             _require_team_enabled(team_enabled, team_supervisor)
         return scheduler.decide_plan(plan_id, body.contentHash, body.decision)
@@ -999,6 +1007,8 @@ def create_app(
     @app.post('/api/conversations/{conversation_id}/plans/exit')
     def exit_planning(conversation_id: str) -> dict[str, Any]:
         _require_conversation(repo, conversation_id)
+        if retirement.HISTORY_ONLY and retirement.team_conversation(repo, conversation_id):
+            raise StorageConflictError(retirement.NOTICE)
         return scheduler.exit_planning(conversation_id)
 
     @app.get("/api/runs/{run_id}", response_model=RunResponse)
@@ -1147,12 +1157,9 @@ def create_app(
                 "mcp_config": True,
                 "web_search": bool(getattr(getattr(runtime_env, "web_search_config", None), "available", False)),
                 "web_search_default": bool(getattr(getattr(runtime_env, "web_search_config", None), "enabled", False)),
-                "agent_team": bool(
-                    _config_value(runtime_env, "team_runtime_enabled")
-                ),
-                "agent_team_write": bool(
-                    _config_value(runtime_env, "team_write_enabled")
-                ),
+                "agent_team": team_enabled,
+                "agent_team_write": team_write_enabled,
+                "agent_team_history": retirement.HISTORY_ONLY and bool(repo.list_team_runs()),
             },
         )
 
@@ -1226,7 +1233,6 @@ def create_app(
     def list_teams(
         conversation_id: str | None = Query(default=None, max_length=200),
     ) -> list[dict[str, Any]]:
-        _require_team_enabled(team_enabled, team_supervisor)
         teams = repo.list_team_runs()
         if conversation_id is not None:
             teams = [item for item in teams if item.conversation_id == conversation_id]
@@ -1237,7 +1243,6 @@ def create_app(
 
     @app.get("/api/teams/{team_run_id}")
     def get_team(team_run_id: str) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
         return _team_snapshot(repo, team_run_id, allow_code=team_write_enabled)
 
     @app.get("/api/teams/{team_run_id}/changes")
@@ -1247,12 +1252,10 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=200),
         table: str | None = Query(default=None, max_length=80),
     ) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
         return repo.list_team_changes(team_run_id, after=after, limit=limit, table=table)
 
     @app.get("/api/teams/{team_run_id}/changes/{sequence}")
     def get_team_change(team_run_id: str, sequence: int) -> dict[str, Any]:
-        _require_team_enabled(team_enabled, team_supervisor)
         page = repo.list_team_changes(team_run_id, seq=sequence)
         if not page["items"]:
             raise RecordNotFoundError("Change not found in this Team")
@@ -1444,7 +1447,6 @@ def create_app(
 
     @app.get("/api/teams/{team_run_id}/integration-diff")
     def team_integration_diff(team_run_id: str):
-        _require_team_enabled(team_enabled, team_supervisor)
         team = repo.get_team_run(team_run_id)
         if team is None:
             raise RecordNotFoundError("TeamRun not found")
@@ -1497,7 +1499,6 @@ def create_app(
         after: int = Query(default=0, ge=0),
         last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     ) -> StreamingResponse:
-        _require_team_enabled(team_enabled, team_supervisor)
         team = repo.get_team_run(team_run_id)
         if team is None:
             raise RecordNotFoundError(f"TeamRun not found: {team_run_id}")
@@ -1603,6 +1604,8 @@ def _require_task_list(
 
 
 def _require_team_enabled(enabled: bool, supervisor: Any | None) -> None:
+    if retirement.HISTORY_ONLY:
+        raise StorageConflictError(retirement.NOTICE)
     if not enabled:
         raise RuntimeError("Agent Team is disabled by TEAM_RUNTIME_ENABLED")
     if supervisor is None:
@@ -1628,6 +1631,7 @@ def _team_snapshot(
         team_run_id=team.id, include_breakdown=True
     )
     return {
+        "history_only": retirement.HISTORY_ONLY,
         "team": team.to_dict(),
         "coordination_issues": repository.list_coordination_issues(team_run_id),
         "base_confirmation": repository.get_team_base_confirmation(team_run_id),

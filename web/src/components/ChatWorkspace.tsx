@@ -118,9 +118,11 @@ export function ChatWorkspace(props: Props) {
   const active = isRunActive(props.run?.status);
   const busy = Boolean(active || props.sending || props.loading || props.approvalSaving);
   const attachmentDisabled = Boolean(busy || props.useTeam || props.teamLeadActive);
+  const historyOnly = (props.team?.history_only && props.teamLeadActive) ||
+    (props.teamEnabled === false && props.planningSnapshot?.state.mode === "planning" && props.planningSnapshot.state.target === "team");
   const teamPaused = ["pausing", "paused"].includes(props.team?.team.state ?? "");
   const teamProgress = teamExecutionState(props.team);
-  const canSend = Boolean(!busy && !teamPaused && !props.teamBusy && !attachmentsReading && (props.draft.trim() || props.attachments?.length));
+  const canSend = Boolean(!historyOnly && !busy && !teamPaused && !props.teamBusy && !attachmentsReading && (props.draft.trim() || props.attachments?.length));
   const runs = useMemo(() => ({ ...props.historyRuns, ...(props.run ? { [props.run.runId]: props.run } : {}) }), [props.historyRuns, props.run]);
   const compactionCount = Object.values(runs).reduce((count, run) => count + run.compactions.length, 0);
   const rootRuns = useMemo(() => Object.fromEntries(Object.entries(runs).map(([id, run]) => [id, rootProcessRun(run)])), [runs]);
@@ -137,7 +139,7 @@ export function ChatWorkspace(props: Props) {
     {runs[id] && <NativeCollaboration run={runs[id]} relatedRuns={runs} sync={props.collaborationSync} onContinue={text => { props.onDraft(text); inputRef.current?.focus(); }} />}
     {plansByRun[id]?.map(plan => <PlanMessage key={plan.id} plan={plan}
       current={plan.id === props.planningSnapshot?.state.active_plan_id} busy={busy || props.planBusy}
-      error={props.planError} onDecision={props.onPlanDecision} />)}
+      error={props.planError} onDecision={historyOnly ? undefined : props.onPlanDecision} />)}
     {teamsByRun[id]?.map(team => <TeamConversation key={team.team.id} team={team} busy={props.teamBusy}
       error={team.team.id === props.team?.team.id ? props.teamError : undefined}
       onPlanDecision={team.team.id === props.team?.team.id ? props.onTeamPlanDecision : undefined}
@@ -182,7 +184,7 @@ export function ChatWorkspace(props: Props) {
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold text-ink">{props.title || "CodeWeft"}</h1>
           <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[10px] text-ink-muted">
-            {displayedTeam ? <>
+            {displayedTeam?.history_only ? <span>旧版团队记录 · 只读</span> : displayedTeam ? <>
               <StatusDot status={displayedTeam.team.state === "failed" ? "error" : displayedTeam.team.state === "completed" ? "success" : displayedTeam.team.state === "running" && !teamProgress.waitingRecovery ? "running" : "warning"}
                 pulse={displayedTeam.team.state === "running" && !teamProgress.waitingRecovery} />
               <span>{teamStatusLabel(displayedTeam)}</span>
@@ -252,12 +254,15 @@ export function ChatWorkspace(props: Props) {
         {!following && (
           <button type="button" onClick={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })} className="mx-auto mb-2 block rounded-full border border-line bg-surface px-3 py-1 text-[10px] text-ink-muted shadow-sm hover:text-ink">回到最新消息</button>
         )}
+        {historyOnly && <p role="status" className="mx-auto max-w-4xl rounded-xl border border-line bg-surface p-4 text-center text-sm text-ink-muted">
+          旧版 Team 已停止执行，历史记录仅供查看。请新建普通会话使用原生协作。
+        </p>}
         <div className="mx-auto max-w-4xl space-y-2">
           {props.planPanel}
           {props.todoPanel}
           {props.run && <UserQuestions key={props.run.runId} runId={props.run.runId} active={active && props.run.status !== "cancelling"} />}
           {pendingApprovals.length > 0 && <button type="button" onClick={() => document.getElementById(`approval-${pendingApprovals[0]?.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} className="flex w-full items-center justify-between rounded-xl border border-warning/25 bg-surface px-4 py-2.5 text-xs text-ink-muted"><span role="status" aria-live="polite">有 {pendingApprovals.length} 项操作等待你的确认</span><span className="text-accent">查看授权请求 ↑</span></button>}
-          <div className="rounded-[22px] border border-line-strong/70 bg-surface shadow-[0_2px_12px_rgb(0_0_0/0.025)] transition-colors focus-within:border-ink-faint/50">
+          {!historyOnly && <div className="rounded-[22px] border border-line-strong/70 bg-surface shadow-[0_2px_12px_rgb(0_0_0/0.025)] transition-colors focus-within:border-ink-faint/50">
           <ComposerTeamStatus team={props.team} busy={props.teamBusy} error={props.teamError} onPause={props.onPauseTeam} onResume={props.onResumeTeam} />
           {props.onAttachments && <AttachmentPicker ref={attachmentRef} hideTrigger value={props.attachments ?? []} onChange={props.onAttachments} onBusyChange={setAttachmentsReading} disabled={attachmentDisabled} />}
           <textarea
@@ -277,9 +282,9 @@ export function ChatWorkspace(props: Props) {
             webSearch={props.webSearch} webSearchAvailable={props.webSearchAvailable} attachmentDisabled={attachmentDisabled} attachmentsReading={attachmentsReading}
             onReadOnlyChange={props.onReadOnlyChange} onTeamChange={props.onTeamChange} onReasoningChange={props.onReasoningChange} onWebSearchChange={props.onWebSearchChange}
             onOpenSettings={props.onOpenSettings} onAttach={props.onAttachments ? () => attachmentRef.current?.open() : undefined} onSend={props.onSend} onCancel={props.onCancel} />
-          </div>
+          </div>}
         </div>
-        <p className="mx-auto mt-2 hidden max-w-4xl px-1 text-right text-[10px] text-ink-faint sm:block">Enter 发送 · Shift + Enter 换行</p>
+        {!historyOnly && <p className="mx-auto mt-2 hidden max-w-4xl px-1 text-right text-[10px] text-ink-faint sm:block">Enter 发送 · Shift + Enter 换行</p>}
         {props.run?.status === "cancelling" && <div className="mt-2 flex items-center justify-center gap-1.5 text-[10px] text-ink-muted"><CircleStop className="size-3" /> 已请求停止，正在等待当前操作退出</div>}
       </div>
     </main>

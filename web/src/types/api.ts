@@ -296,6 +296,7 @@ export type TeamCoordinationIssue = {
 };
 
 export type TeamSnapshot = {
+  history_only?: boolean;
   coordination_issues?: TeamCoordinationIssue[];
   team: TeamRun;
   base_confirmation?: Record<string, unknown> | null;
