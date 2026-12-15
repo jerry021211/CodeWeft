@@ -34,3 +34,17 @@ To roll back, stop writers and preserve the newer state separately. Restore the 
 snapshot into a fresh data directory with no stale WAL or SHM files. Select that directory
 with the matching history-only application. Verify integrity and references before directing
 traffic to the restored instance. A rollback to an older snapshot excludes subsequent writes.
+
+## 3. Seal the v9 state
+
+With the history-only build installed and all writers stopped, run
+`python codeagent/web/retire_teams.py DATABASE NEW_BACKUP --offline`. Choose a new file
+in the protected backup directory. The command holds a write reservation, verifies a
+consistent snapshot, and commits only after integrity and foreign key checks. Inspect
+the backup before retrying any failed operation. Never overwrite it.
+
+The migration refuses outstanding runs and overlapping shared, native or inbox lists.
+It closes manual and managed runs as cancelled, releases active leases, and marks unfinished
+attempts with unknown results. It preserves orphaned leases as evidence. Original task
+owners, dependencies, versions and plan receipts stay in history. Private lists become
+read-only and startup assigns fresh lists. No approval is transferred to another executor.

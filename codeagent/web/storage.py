@@ -919,6 +919,8 @@ class SQLiteRepository(TeamCoordinationStorage, TeamLifecycleStorage, TeamIntegr
                 self._connection.execute(
                     "ALTER TABLE conversations ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'auto'"
                 )
+            if "retired" not in {r[1] for r in self._connection.execute("PRAGMA table_info(task_lists)")}:
+                self._connection.execute("ALTER TABLE task_lists ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
             dependency_columns = {
                 str(row["name"])
                 for row in self._connection.execute(
@@ -1525,6 +1527,8 @@ class SQLiteRepository(TeamCoordinationStorage, TeamLifecycleStorage, TeamIntegr
                 raise RecordNotFoundError(f"Task list not found: {task_list_id}")
             if expected_revision is not None and int(row["revision"]) != expected_revision:
                 raise StorageConflictError("Task list revision conflict")
+            if row["retired"]:
+                raise StorageConflictError("Archived task history is read-only")
             values = {
                 "name": str(row["name"]),
                 "scope": str(row["scope"]),
@@ -1748,6 +1752,10 @@ class SQLiteRepository(TeamCoordinationStorage, TeamLifecycleStorage, TeamIntegr
             if expected_revision is not None and int(row["revision"]) != expected_revision:
                 raise StorageConflictError("Task revision conflict")
 
+            if connection.execute(
+                "SELECT retired FROM task_lists WHERE id=?", (task_list_id,)
+            ).fetchone()[0]:
+                raise StorageConflictError("Archived task history is read-only")
             from codeagent.tasks.execution import guard_task_update
             guard_task_update(connection, task_list_id, task_id, changes)
 
