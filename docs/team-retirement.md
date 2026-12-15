@@ -59,3 +59,26 @@ an isolated copy with the history-only build. Never connect that build to the up
 
 Use the offline migration below for an existing v9 store before starting the new runtime.
 Native execution, ordinary Plan Mode, shared task dependencies and model timeouts remain supported.
+
+## 5. Upgrade from v9 to v10
+
+Stop all writers, complete the backup and sealing steps, and rehearse on a copy.
+Run `python codeagent/web/retire_teams.py DATABASE NEW_SEALED_BACKUP --offline --finalize`
+with a second, unused backup path. This operation removes the 21 executor tables, their
+indexes and triggers, the cross-feature `database_changes` journal and its observation
+triggers. Keep both backups private. The journal may contain copies of ordinary messages.
+
+The upgrade rejects unexpected dependencies and checks foreign keys and SQLite integrity.
+It compares all surviving user table rows inside the transaction. Check that
+`PRAGMA user_version` returns 10. With sufficient space and the application still stopped,
+`VACUUM` can reclaim unused pages. Run integrity and foreign key checks again.
+Open twice. The first start creates fresh task lists for detached conversations. No Team
+tables or observers should return. The new application refuses unconverted Team databases,
+including automatic imports of project-local copies. Inspect those stores separately.
+Never use this tool on a native collaboration database.
+
+Remove only registered, dedicated clean worktrees whose entire content and Git objects
+have been verified. Inspect ignored files as well as status. Use `git worktree remove`
+without force. Keep dirty, locked, shared or unclassified trees, unpublished branches,
+snapshot refs and patch files. Restore a removed clean tree with `git worktree add --detach`
+using its original path and commit from the private manifest.

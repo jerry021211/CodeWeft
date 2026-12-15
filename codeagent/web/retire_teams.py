@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import sqlite3
 
 
@@ -76,6 +77,85 @@ def seal(db):
         raise ValueError("Unknown integration mode")
 
 
+LEGACY_TABLES = frozenset("""
+    team_runs team_plan_revisions team_agents agent_sessions agent_session_checkpoints
+    task_attempts resource_leases team_messages team_message_consumptions team_commands
+    team_base_confirmations worktree_bindings tool_executions attempt_plans candidates
+    validation_runs manual_integration_checks team_integrations team_attempt_contracts
+    team_contract_approvals team_coordination_issues database_changes
+""".split())
+
+
+def quote(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def retained_rows(db):
+    """Fingerprint all surviving rows, including local extensions, inside the transaction."""
+    import hashlib
+
+    result = {}
+    for name in sorted(tables(db) - LEGACY_TABLES):
+        if name.startswith("sqlite_"):
+            continue
+        digest = hashlib.sha256()
+        for row in db.execute(f"SELECT * FROM {quote(name)} ORDER BY rowid"):
+            digest.update(repr(tuple(row)).encode("utf-8"))
+            digest.update(b"\n")
+        result[name] = digest.digest()
+    return result
+
+
+def finalize(db):
+    """Remove only sealed legacy data. Abort on any unexpected reference or row change."""
+    if 'retired' not in {r[1] for r in db.execute("PRAGMA table_info(task_lists)")}:
+        raise ValueError("Seal before finalizing")
+    if db.execute("""
+        SELECT 1 FROM team_runs t LEFT JOIN task_lists l ON t.task_list_id=l.id
+        WHERE t.state NOT IN ('completed','cancelled','failed','closed_with_unmerged_candidates')
+           OR l.retired IS NOT 1 OR l.archived_at IS NULL
+           OR EXISTS (SELECT 1 FROM conversations c WHERE c.active_task_list_id=l.id)
+    """).fetchone() or db.execute("SELECT 1 FROM resource_leases WHERE state='active'").fetchone():
+        raise ValueError("Seal before finalizing")
+    if db.execute("SELECT 1 FROM planning_sessions WHERE target='team'").fetchone():
+        raise ValueError("Seal old plans before finalizing")
+
+    if db.execute("SELECT 1 FROM runs WHERE status IN ('running','queued')").fetchone():
+        raise ValueError("Active run after sealing")
+    if db.execute("SELECT 1 FROM task_attempts WHERE write_enabled!=0 AND state NOT IN "
+                  "('succeeded','failed','cancelled','orphaned')").fetchone():
+        raise ValueError("Unsealed attempts")
+    before = retained_rows(db)
+    pending = LEGACY_TABLES & tables(db)
+    refs = {name: {row[2] for row in db.execute(f"PRAGMA foreign_key_list({quote(name)})")}
+            for name in tables(db)}
+    if any(refs[name] & pending for name in tables(db) - pending):
+        raise ValueError("Retained table references legacy data")
+
+    triggers = db.execute("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'").fetchall()
+    for name, table, sql in triggers:
+        if name in {f"observe_{table}_{action}" for action in ('insert', 'update', 'delete')}:
+            if "insert into database_changes" in sql.lower():
+                db.execute(f"DROP TRIGGER {quote(name)}")
+                continue
+        if table not in pending and any(re.search(rf"\b{entry}\b", sql, re.I) for entry in pending):
+            raise ValueError("Unexpected trigger dependency")
+    for (sql,) in db.execute("SELECT sql FROM sqlite_master WHERE type='view'"):
+        if any(re.search(rf"\b{entry}\b", sql, re.I) for entry in pending):
+            raise ValueError("Unexpected view dependency")
+
+    while pending:
+        children = pending - set().union(*(refs[name] - {name} for name in pending))
+        if not children:
+            raise ValueError("Circular legacy references")
+        for name in sorted(children):
+            db.execute(f"DROP TABLE {quote(name)}")
+        pending -= children
+    if tables(db) & LEGACY_TABLES or retained_rows(db) != before:
+        raise ValueError("Unexpected migration result")
+    db.execute("PRAGMA user_version=10")
+
+
 def migrate(path, backup, operation):
     """Hold a reserved lock across the consistent snapshot and the entire migration."""
     path = Path(path).resolve(strict=True)
@@ -102,5 +182,7 @@ if __name__ == '__main__':
     parser.add_argument('backup', type=Path)
     parser.add_argument('--offline', action='store_true', required=True,
                         help='Confirm that all application processes and workers have stopped')
+    parser.add_argument('--finalize', action='store_true',
+                        help='Remove the sealed Team schema and observer journal, upgrading to v10')
     args = parser.parse_args()
-    migrate(args.database, args.backup, seal)
+    migrate(args.database, args.backup, finalize if args.finalize else seal)

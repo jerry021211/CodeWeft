@@ -154,6 +154,11 @@ class SQLiteRepository(PlanStorage, ScheduleStorage):
             check_same_thread=False,
         )
         self._connection.row_factory = sqlite3.Row
+        try:
+            _check_storage_version(self._connection)
+        except Exception:
+            self._connection.close()
+            raise
         self._configure()
         self.initialize()
         if recover_incomplete:
@@ -512,7 +517,7 @@ class SQLiteRepository(PlanStorage, ScheduleStorage):
                     "UPDATE conversations SET active_task_list_id = ? WHERE id = ?",
                     (task_list_id, conversation["id"]),
                 )
-            self._connection.execute("PRAGMA user_version = 9")
+            self._connection.execute("PRAGMA user_version = 10")
 
     def close(self) -> None:
         with self._lock:
@@ -3205,6 +3210,19 @@ def _usage_totals(rows: Sequence[sqlite3.Row]) -> JsonObject:
     return result
 
 
+def _check_storage_version(connection: sqlite3.Connection) -> None:
+    """Never open a still-observed store or import it into a new data directory."""
+    if connection.execute("PRAGMA user_version").fetchone()[0] > 10:
+        raise StorageError("Database version is newer than this application")
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('team_runs','database_changes')"
+    ).fetchone():
+        raise StorageError(
+            "Legacy Team database detected. Stop all writers and follow docs/team-retirement.md "
+            "to seal and finalize a backed-up copy before startup."
+        )
+
+
 def _backup_legacy_database(source: Path, destination: Path) -> None:
     """Copy a legacy SQLite database safely without altering the source files."""
 
@@ -3217,6 +3235,7 @@ def _backup_legacy_database(source: Path, destination: Path) -> None:
             f"file:{source.as_posix()}?mode=ro",
             uri=True,
         )
+        _check_storage_version(source_connection)
         target_connection = sqlite3.connect(temporary)
         source_connection.backup(target_connection)
         target_connection.close()
