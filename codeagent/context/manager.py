@@ -18,7 +18,6 @@ from uuid import uuid4
 from codeagent.context.models import ContextConfig, RuntimeState
 from codeagent.context.budget import RequestBudget, RequestBudgetError, enforce_request, inspect_request, validate_budget
 from codeagent.context.history import conversation_view, history_hash, is_user_turn, serializable, user_content
-from codeagent.context.projection import build_tool_projection
 from codeagent.context.read_references import project_read_references, record_read
 from codeagent.context.observation import fingerprint
 from codeagent.context.telemetry import tool_projection_metrics
@@ -30,8 +29,8 @@ from codeagent.messages import Message, ToolUse, extract_text, validate_tool_his
 from codeagent.tools.todo import TodoStore
 from codeagent.tools.base import ToolOutput, normalize_tool_output
 from codeagent.tools.output_limits import (BATCH_CHARS, RESULT_METADATA_CHARS, DEFAULT_BODY_CHARS,
-    BASH_BODY_CHARS, WEB_SEARCH_BODY_CHARS, WEB_SEARCH_RESULTS, CODE_SEARCH_BODY_CHARS, SEARCH_BODY_CHARS,
-    SUMMARY_CHARS, SUMMARY_OUTPUT_TOKENS, SUMMARY_TIMEOUT_SECONDS, SUMMARY_BLOCKS, SUMMARY_BLOCK_TOKENS,
+    WEB_SEARCH_BODY_CHARS, WEB_SEARCH_RESULTS, CODE_SEARCH_BODY_CHARS, SEARCH_BODY_CHARS,
+    SUMMARY_CHARS, SUMMARY_OUTPUT_TOKENS, SUMMARY_TIMEOUT_SECONDS,
     WARNING_RATIO, COMPACT_RATIO, COMPACT_TARGET_RATIO)
 from codeagent.tools.output_pages import page, facts, allocate, text_page, json_page
 from codeagent.context.output_archive import archive_text, log_page
