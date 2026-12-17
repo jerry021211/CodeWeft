@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
-from codeagent import EnvironmentConfig, ModelResponse, PromptMode, create_default_registry
+from codeagent import EnvironmentConfig, ModelResponse, create_default_registry
 from codeagent.context import ContextConfig
 from codeagent.events import EventEmitter, ExecutionContext
 from codeagent.memory import MemoryConfig

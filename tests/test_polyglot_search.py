@@ -1,7 +1,6 @@
 """Multi-language acceptance tests; embedding vectors are deterministic fakes."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import replace
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ from copy import deepcopy
 
 from codeagent.code_intelligence.languages import analyze, language_for
 from codeagent.code_intelligence.models import QueryContext
-from codeagent.code_search.vector import VectorIndex
 from codeagent.code_search.embedding import EmbeddingBatch
 from codeagent.tools.search_code import SearchCodeTool
 from codeagent.tools.defaults import create_default_registry

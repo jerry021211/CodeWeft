@@ -3,7 +3,6 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 from codeagent.runtime import CancellationToken

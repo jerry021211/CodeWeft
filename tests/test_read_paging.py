@@ -1,5 +1,4 @@
 """Continuous, versioned source pages survive all common output budgets."""
-import io
 import json
 from pathlib import Path
 import tempfile

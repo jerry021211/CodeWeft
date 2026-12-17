@@ -1,6 +1,5 @@
 """Project roots are bounded by the actual workspace, including worktrees."""
 import hashlib
-from pathlib import Path
 from codeagent.runtime.data_paths import RuntimeDataPaths
 
 

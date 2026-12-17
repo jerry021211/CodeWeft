@@ -1,6 +1,5 @@
 """Offline behavioral checks at the final SDK boundary, with no paid API calls."""
 from copy import deepcopy
-from dataclasses import asdict
 from datetime import date
 import json
 from pathlib import Path
@@ -13,7 +12,6 @@ from codeagent import Agent, AgentConfig, AnthropicModelClient, ToolDefinition, 
 from codeagent.context import ContextConfig, ContextManager, RuntimeState
 from codeagent.context.budget import RequestBudgetError
 from codeagent.context.observation import fingerprint, observe_request
-from codeagent.context.projection import TOOL_VIEW_MARKER
 from codeagent.events import CallbackEventSink, EventEmitter, TokenUsage, UsageTracker
 from codeagent.hooks.defaults import create_default_hooks
 from codeagent.messages import ToolUse, validate_tool_history
@@ -21,7 +19,7 @@ from codeagent.permissions import PermissionPolicy
 from codeagent.prompts import PromptMode, PromptRuntime
 from codeagent.tools.registry import tool_request_hash, tool_schema_hash
 from codeagent.web.factory import _restore_runtime_state, serialize_runtime_state
-from tests.test_context_simplification import SummaryClient, rounds
+from tests.test_context_simplification import rounds
 
 
 class SDK:

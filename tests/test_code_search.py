@@ -10,7 +10,6 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from codeagent.code_search.chunks import chunks
 from codeagent.code_search.service import has_code_locator
 from codeagent.events import TokenUsage
 from codeagent.hooks.loop_guard import LoopGuardConfig

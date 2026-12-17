@@ -1,9 +1,6 @@
 """Reject false evidence, contaminated comparisons, and unbounded spending offline."""
-from copy import deepcopy
 import json
 from pathlib import Path
-import tempfile
-import unittest
 
 from codeagent.cvm import CvmConfig
 from codeagent.cvm.state import CvmRuntime

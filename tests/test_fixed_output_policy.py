@@ -1,5 +1,4 @@
 """Fixed limits, immutable sources and lossless recovery across the whole chain."""
-import io
 import json
 from pathlib import Path
 import sys

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 
-from codeagent.cvm.snapshot import capture, digest, same_version
+from codeagent.cvm.snapshot import capture, digest
 from codeagent.cvm.verification import VerificationDefinition
 from codeagent.messages import extract_text
 

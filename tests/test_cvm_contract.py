@@ -15,7 +15,6 @@ from codeagent.cvm.contract import Source, create_contract, revise
 from codeagent.cvm.state import CvmRuntime
 from codeagent.events import EventEmitter
 from codeagent.messages import validate_tool_history
-from codeagent.models import ModelResponse
 from codeagent.prompts import PromptMode, PromptRuntime
 from codeagent.recovery import RecoveryConfig, RecoveryRuntime
 from codeagent.tools import ToolDefinition, ToolRegistry

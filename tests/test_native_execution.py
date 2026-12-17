@@ -6,7 +6,6 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
 
 from codeagent.multiagent.coordinator import Coordinator
 from codeagent.multiagent.executions import ExecutionRepository

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from io import StringIO
 from pathlib import Path
-import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -114,7 +113,6 @@ class ToolOutputPagingTests(unittest.TestCase):
         # Force cleanup here to verify that the archive handle survives it.
         projected = build_tool_projection(messages, command_keep=0, min_chars=1000)
         note = projected[1]["content"][0]["content"]
-        import json
         self.assertIn(received.output_id, note)
         self.assertIn("load_tool_output", note)
         self.assertIn("HISTORICAL_PROOF", self.tool.run(path, char_offset=90_000, char_limit=100))
