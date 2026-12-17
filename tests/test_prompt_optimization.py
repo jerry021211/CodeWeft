@@ -43,17 +43,23 @@ class PromptBudgetTests(unittest.TestCase):
                 dynamic = [item for item in baseline.trace if item.section == "dynamic"]
                 limits = dict(
                     system_budget_chars=len(baseline.system_prompt),
-                    static_budget_chars=sum(item.chars for item in static) + 2 * (len(static) - 1),
-                    dynamic_budget_chars=sum(item.chars for item in dynamic) + 2 * (len(dynamic) - 1),
+                    static_budget_chars=sum(item.chars for item in static) + 2 * max(0, len(static) - 1),
+                    dynamic_budget_chars=sum(item.chars for item in dynamic) + 2 * max(0, len(dynamic) - 1),
                 )
                 runtime = PromptRuntime(workspace=Path.cwd(), config=PromptConfig(**limits))
                 result = runtime.assemble(mode=mode, tool_schemas=[], selected_memory_context="optional " * 1000)
                 self.assertEqual(result.system_prompt, baseline.system_prompt)
-                self.assertFalse(next(item for item in result.trace if item.id == "memory.selected").included)
-                for budget in limits:
+                if dynamic:
+                    memory = [item for item in result.trace if item.id == "memory.selected"]
+                    self.assertEqual([(item.included, item.dropped_reason) for item in memory], [(False, "budget")])
+                else:
+                    self.assertEqual(result.trace, baseline.trace)
+                for budget, size in limits.items():
+                    if not size:
+                        continue
                     with self.subTest(budget=budget), self.assertRaisesRegex(ValueError, "必要片段"):
                         PromptRuntime(workspace=Path.cwd(), config=PromptConfig(
-                            **(limits | {budget: limits[budget] - 1})
+                            **(limits | {budget: size - 1})
                         )).assemble(mode=mode, tool_schemas=[])
 
     def test_required_fragments_survive_large_optional_content(self):
