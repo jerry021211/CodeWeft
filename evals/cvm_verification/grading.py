@@ -1,7 +1,6 @@
 """Independent final checks and paired measurements; no CVM self-grading."""
 import json
 import os
-from pathlib import Path
 import statistics
 import subprocess
 import sys

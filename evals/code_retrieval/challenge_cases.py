@@ -1,5 +1,4 @@
 """Predeclared three-arm Agent challenge. Labels are outside searchable roots."""
-from pathlib import Path
 
 JROOT = 'src/main/java/org/springframework/samples/petclinic/'
 

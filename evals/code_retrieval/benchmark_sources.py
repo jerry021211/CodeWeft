@@ -4,14 +4,13 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
-import json
 from pathlib import Path
 import random
 import subprocess
 import textwrap
 import tokenize
 import httpx
-from evals.evidence import write_json, file_hash
+from evals.evidence import write_json
 
 SEED = 20261003
 DATASET = 'code-search-net/code_search_net'

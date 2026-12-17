@@ -1,6 +1,5 @@
 """Explicit host attestation for the existing narrow journey checking tool."""
 import json
-from pathlib import Path
 from codeagent.cvm.verification import TrustedVerificationAdapter, VerificationDefinition
 from codeagent.tools import ToolDefinition
 from codeagent.tools.base import ToolOutput

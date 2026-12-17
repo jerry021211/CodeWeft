@@ -1,12 +1,11 @@
 """Three-arm comparison of existing engineering guidance and existing CVM."""
 import random
-import statistics
 import subprocess
 from evals.evidence import hashes, read_json, write_json
 from evals.metrics import request_usage, summarize
 from evals.cvm_verification.grading import records
 from evals.cvm_verification.runner import plan as bounded_plan
-from evals.engineering_ab.cases import ARMS, TITLES, VERSION, material
+from evals.engineering_ab.cases import ARMS, TITLES, VERSION, material as material
 from evals.engineering_ab.runtime import run_check
 
 

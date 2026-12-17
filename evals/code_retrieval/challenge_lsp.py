@@ -3,8 +3,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import difflib
-import hashlib
-import json
 from pathlib import Path
 import random
 import sqlite3

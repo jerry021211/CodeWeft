@@ -6,8 +6,6 @@ window baseline, B syntax lexical, C the same syntax engine plus real vectors.
 from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
-from contextlib import closing
-from dataclasses import replace
 import hashlib
 import json
 import math

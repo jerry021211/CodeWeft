@@ -12,7 +12,7 @@ import sys
 import time
 from urllib.parse import urlsplit, urlunsplit
 
-from evals.evidence import file_hash, read_json, snapshot, write_json
+from evals.evidence import file_hash, snapshot, write_json
 from . import VERSION
 from .dataset import digest, initialize_target, load_bundle, read_jsonl, write_jsonl
 from .scoring import TOKEN_FIELDS, grade_run

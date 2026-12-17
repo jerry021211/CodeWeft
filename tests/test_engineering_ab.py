@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import unittest
 
 from codeagent.prompts import PromptRuntime
-from evals.engineering_ab.cases import ARMS, TITLES, material
+from evals.engineering_ab.cases import ARMS, TITLES
 from evals.engineering_ab.checker import check
 from evals.engineering_ab.offline import SOLUTIONS
 from evals.engineering_ab.runtime import configure, run_check
-from evals.engineering_ab.suite import grade, plan
+from evals.engineering_ab.suite import grade, material, plan
 from evals.evidence import hashes, write_json
 
 
