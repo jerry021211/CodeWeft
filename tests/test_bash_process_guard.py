@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from codeagent.runtime.cancellation import CancellationToken, CancelledError
 from codeagent.runtime.execution import ExecutionStopped
 from codeagent.runtime_platform import RuntimePlatform
-from codeagent.tools.bash import BashTool
+from codeagent.tools.bash import BashTool, _decoded_chunks
 from codeagent.tools.registry import ToolRegistry
 from codeagent.tools.workspace import WorkspaceGuard
 
@@ -51,6 +51,24 @@ def python_platform():
 
 
 class BashProcessGuardTests(unittest.TestCase):
+    def test_decode_keeps_split_characters_in_utf8_and_legacy_windows_output(self):
+        text = "x" * 8191 + "中文错误位置\r\n"
+        for encoding in ("utf-8", "cp936"):
+            with self.subTest(encoding=encoding):
+                stream = io.BytesIO(text.encode(encoding))
+                self.assertEqual("".join(_decoded_chunks(stream, fallback="cp936")), text)
+
+    def test_stderr_is_evidence_and_shell_exit_determines_success(self):
+        for code, status in ((0, "success"), (1, "error")):
+            with self.subTest(code=code):
+                proc = FakeProcess(returncode=code, stdout="", stderr="152967 bytes written to file\n")
+                with patch("codeagent.tools.bash.subprocess.Popen", side_effect=proc.start):
+                    result = BashTool().run("render")
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.exit_code, code)
+                self.assertIn("152967 bytes written", result.body)
+                self.assertEqual(result.channels[0]["channel"], "stderr")
+
     def test_registry_bind_runtime_propagates_stop_before_spawn(self):
         registry = ToolRegistry()
         registry.register(BashTool())

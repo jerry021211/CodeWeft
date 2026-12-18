@@ -191,6 +191,7 @@ class WebAgentFactory:
                 memory_max_items=self.env.memory_config.max_loaded_items,
                 workspace_guard=self.workspace_guard,
                 vision_supported=lambda: supports_images(client, self.env.model_id, self.env.input_modalities),
+                browser_channel=self.env.browser_channel,
                 changed_files=changed_files,
                 planning_backend=planning_backend,
                 todo_store=todo_store,
@@ -265,6 +266,7 @@ class WebAgentFactory:
                 memory_max_items=self.env.memory_config.max_loaded_items,
                 workspace_guard=self.workspace_guard,
                 vision_supported=lambda: supports_images(client, self.env.model_id, self.env.input_modalities),
+                browser_channel=self.env.browser_channel,
                 changed_files=changed_files,
                 planning_backend=PlanningBackend.TODO,
             )

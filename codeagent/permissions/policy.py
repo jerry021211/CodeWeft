@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from codeagent.permissions.broker import PermissionBroker
+from codeagent.permissions.broker import PermissionBroker, approval_wait
 from codeagent.runtime import CancellationToken
 from codeagent.permissions.read_only import is_safe_read_only_command
 
@@ -151,7 +151,8 @@ class PermissionPolicy:
             return self._record(tool_name, "allow", "full_access", PermissionDecision(True))
         if reason:
             self._record(tool_name, "ask", code, PermissionDecision(False, reason))
-            return self._approval_decision(tool_name, tool_input, reason)
+            with approval_wait():
+                return self._approval_decision(tool_name, tool_input, reason)
         return self._record(tool_name, "allow", code, PermissionDecision(True))
 
     def _record(self, name, action, code, result):

@@ -120,6 +120,87 @@ test("run elapsed time uses start/end boundaries rather than summed overlapping 
   assert.equal(result.summary.durationMs, 9000);
 });
 
+test("counts image, preview, delivery and other tools without grouping them with code reads", () => {
+  const actions = [
+    action("read", "read_file", { file_path: "drawing.svg" }),
+    action("a", "read_image", { file_path: "check.png" }),
+    action("b", "read_image", { file_path: "check.png" }),
+    action("preview", "render_preview", { file_path: "drawing.svg" }, { output: { preview: "800x600" } }),
+    action("deliver", "register_artifact", { file_path: "drawing.svg" }),
+    action("misc", "another_tool"),
+    action("model", "model", {}, { kind: "model" }),
+  ];
+  const { summary, entries } = buildProcessPresentation(run(actions));
+  assert.equal(summary.toolCount, 6);
+  assert.equal(summary.readCount, 1);
+  assert.equal(summary.imageCount, 2);
+  assert.equal(summary.previewCount, 1);
+  assert.equal(summary.artifactCount, 1);
+  assert.equal(summary.otherToolCount, 1);
+  assert.equal(summary.fileCount, 2);
+  assert.deepEqual(entries.slice(1, 5).map(entry => entry.label), ["读取图片", "读取图片", "渲染预览", "登记附件"]);
+  assert.equal(entries[3].target, "drawing.svg");
+  assert.equal(entries[3].outputText, "800x600");
+});
+
+test("tool execution and approval use explicit metrics including zero and preserve run wall time", () => {
+  const events = [
+    event(1, "run.started", {}),
+    event(2, "tool.started", { tool_use_id: "a", approval_wait_ms: 120 }),
+    event(3, "tool.completed", { tool_use_id: "a", execution_ms: 0 }),
+    event(4, "tool.failed", { tool_use_id: "b", execution_ms: 900, approval_wait_ms: 150 }),
+    event(5, "run.completed", {}),
+  ];
+  const actions = [
+    action("a", "read_file", {}, { duration_ms: 120, completed_at: events[2].occurred_at }),
+    action("b", "bash", {}, { duration_ms: 1050, status: "failed" }),
+  ];
+  const { entries, summary } = buildProcessPresentation(run(actions, events));
+  assert.deepEqual(entries.map(entry => [entry.durationMs, entry.approvalWaitMs]), [[0, 120], [900, 150]]);
+  assert.equal(summary.executionMs, 900);
+  assert.equal(summary.approvalWaitMs, 270);
+  assert.equal(summary.durationMs, 4000);
+});
+
+test("legacy replay measures approval by decision ID and execution from tool start, never queue time", () => {
+  const child = { agent_id: "child", parent_agent_id: "root" };
+  const events = [
+    event(1, "tool.requested", { tool_use_id: "a" }),
+    event(2, "approval.requested", { tool_use_id: "a", approval_id: "approval" }, child),
+    event(19, "approval.allowed", { approval_id: "approval" }),
+    event(20, "tool.started", { tool_use_id: "a" }, child),
+    event(21, "tool.started", { tool_use_id: "a" }),
+    event(23, "tool.failed", { tool_use_id: "a" }, child),
+    event(24, "tool.completed", { tool_use_id: "a" }),
+  ];
+  const actions = [
+    action("child::a", "bash", {}, { ...child, call_id: "a", duration_ms: 21000, status: "failed", completed_at: events[5].occurred_at }),
+    action("a", "read_file", {}, { duration_ms: 23000, completed_at: events[6].occurred_at }),
+    action("b", "register_artifact", {}, { duration_ms: 45 }),
+  ];
+  const { entries, summary } = buildProcessPresentation(run(actions, events));
+  assert.deepEqual(entries.map(entry => [entry.durationMs, entry.approvalWaitMs]), [[3000, undefined], [3000, 17000], [45, undefined]]);
+  assert.equal(summary.approvalWaitMs, 17000);
+  assert.equal(summary.executionMs, 6000);
+});
+
+test("started and terminal metrics supersede approval history without inventing an in-flight duration", () => {
+  const events = [
+    event(1, "approval.requested", { tool_use_id: "a", approval_id: "approval" }),
+    event(3, "approval.allowed", { approval_id: "approval" }),
+    event(4, "tool.started", { tool_use_id: "a", approval_wait_ms: 1900 }),
+  ];
+  const live = buildProcessPresentation(run([action("a", "bash", {}, { status: "running" })], events, { status: "running" }));
+  assert.equal(live.summary.approvalWaitMs, 1900);
+  assert.equal(live.entries[0].approvalWaitMs, 1900);
+  assert.equal(live.entries[0].durationMs, undefined);
+  assert.equal(live.summary.executionMs, undefined);
+  events.push(event(5, "tool.completed", { tool_use_id: "a", approval_wait_ms: 1900, execution_ms: 850 }));
+  const replay = buildProcessPresentation(run([action("a", "bash", {}, { completed_at: events[3].occurred_at })], events));
+  assert.equal(replay.summary.approvalWaitMs, 1900);
+  assert.equal(replay.summary.executionMs, 850);
+});
+
 test("root lifecycle is not a child, and split child lifecycle rows merge once", () => {
   const root = action("subagent:root:0:1", "子 Agent", {}, { kind: "subagent" });
   assert.equal(buildProcessPresentation(run([root])).summary.agentCount, 0);

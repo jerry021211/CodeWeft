@@ -1,5 +1,6 @@
 import type { ActionStatus, RunAction, RunEvent } from "@/types/api";
 import type { RunViewState } from "@/store/runStore";
+import { asNumber } from "@/lib/utils";
 
 export type ProcessEntry = {
   id: string;
@@ -11,6 +12,7 @@ export type ProcessEntry = {
   agentId?: string;
   agentLabel?: string;
   durationMs?: number;
+  approvalWaitMs?: number;
   error?: string;
   inputText?: string;
   outputText?: string;
@@ -31,6 +33,12 @@ export type ProcessSummary = {
   listCount: number;
   editCount: number;
   commandCount: number;
+  imageCount: number;
+  previewCount: number;
+  artifactCount: number;
+  otherToolCount: number;
+  executionMs?: number;
+  approvalWaitMs?: number;
   agentCount: number;
   failureCount: number;
   unknownCount: number;
@@ -41,7 +49,8 @@ export type ProcessSummary = {
 
 export type ProcessPresentation = { entries: ProcessEntry[]; summary: ProcessSummary };
 
-type Category = "read" | "search" | "list" | "edit" | "command" | "other";
+type Category = "read" | "search" | "list" | "edit" | "command" | "image" | "preview" | "artifact" | "other";
+type ToolTiming = { started?: number; executionMs?: number; approvalWaitMs?: number };
 type EventInfo = { seq: number; type: string; reason?: string; callKind?: string; stopReason?: string; output?: unknown };
 type Narration = { key: string; callId: string; agentId: string; parentAgentId?: string | null; seq: number; chunks: string[]; callKind?: string };
 
@@ -51,6 +60,7 @@ const toolLabels: Record<string, string> = {
   web_search: "联网搜索",
   repo_map: "项目概览", search_code: "搜索代码",
   read_file: "读取文件", read: "读取文件", write_file: "写入文件", write: "写入文件",
+  read_image: "读取图片", render_preview: "渲染预览", register_artifact: "登记附件",
   edit_file: "修改文件", edit: "修改文件", apply_patch: "应用修改", bash: "运行命令",
   shell: "运行命令", exec_command: "运行命令", glob: "查找文件", grep: "搜索内容",
   search: "搜索内容", list_files: "浏览目录", list_directory: "浏览目录", ls: "浏览目录",
@@ -96,6 +106,9 @@ function toolCategory(action: RunAction): Category {
   if (["glob", "repo_map", "list_files", "list_directory", "ls"].includes(name)) return "list";
   if (["write", "write_file", "edit", "edit_file", "apply_patch"].includes(name)) return "edit";
   if (["bash", "shell", "exec_command"].includes(name)) return "command";
+  if (name === "read_image") return "image";
+  if (name === "render_preview") return "preview";
+  if (name === "register_artifact") return "artifact";
   return "other";
 }
 
@@ -167,6 +180,8 @@ function stamp(value?: string) {
  */
 export function buildProcessPresentation(run: RunViewState, options: { finalAnswer?: string } = {}): ProcessPresentation {
   const infos = new Map<string, EventInfo>();
+  const timings = new Map<string, ToolTiming>();
+  const approvals = new Map<string, { key: string; at: number }>();
   const narrations = new Map<string, Narration>();
   const fallbackCalls = new Map<string, string>();
   let finalAnswer = options.finalAnswer;
@@ -176,8 +191,29 @@ export function buildProcessPresentation(run: RunViewState, options: { finalAnsw
     const type = typeOf(event);
     const payload = event.payload;
     const id = eventActionId(event);
+    // Older decision events carry only the approval ID, even for a child tool.
+    const approvalId = type.startsWith("approval_") && (stringFrom(payload, "approval_id") ?? (id && callKey(event.agent_id, id)));
+    if (approvalId) {
+      const at = stamp(event.occurred_at);
+      const request = approvals.get(approvalId);
+      if (id && type === "approval_requested" && at != null) {
+        approvals.set(approvalId, { key: callKey(event.agent_id, id), at });
+      } else if (request && at != null && at >= request.at) {
+        const timing = timings.get(request.key) ?? {};
+        timing.approvalWaitMs ??= at - request.at;
+        timings.set(request.key, timing);
+        approvals.delete(approvalId);
+      }
+    }
     if (id) {
       const key = callKey(event.agent_id, id);
+      if (type.startsWith("tool_")) {
+        const timing = timings.get(key) ?? {};
+        if (type === "tool_started") timing.started = stamp(event.occurred_at);
+        timing.approvalWaitMs = asNumber(payload.approval_wait_ms) ?? timing.approvalWaitMs;
+        timing.executionMs = asNumber(payload.execution_ms) ?? timing.executionMs;
+        timings.set(key, timing);
+      }
       const previous = infos.get(key);
       infos.set(key, {
         seq: Math.min(previous?.seq ?? event.seq, event.seq),
@@ -205,7 +241,11 @@ export function buildProcessPresentation(run: RunViewState, options: { finalAnsw
     else narrations.set(key, { key, callId, agentId: event.agent_id, parentAgentId: event.parent_agent_id, seq: event.seq, chunks: [text], callKind: stringFrom(payload, "call_kind") });
   }
 
-  const summary: ProcessSummary = { toolCount: 0, modelCount: 0, readCount: 0, searchCount: 0, listCount: 0, editCount: 0, commandCount: 0, agentCount: 0, failureCount: 0, unknownCount: 0, fileCount: 0 };
+  const summary: ProcessSummary = {
+    toolCount: 0, modelCount: 0, readCount: 0, searchCount: 0, listCount: 0, editCount: 0, commandCount: 0,
+    imageCount: 0, previewCount: 0, artifactCount: 0, otherToolCount: 0,
+    agentCount: 0, failureCount: 0, unknownCount: 0, fileCount: 0,
+  };
   const files = new Set<string>();
   const agents = new Set<string>();
   const ordered: Array<{ seq: number; entry: ProcessEntry }> = [];
@@ -259,24 +299,40 @@ export function buildProcessPresentation(run: RunViewState, options: { finalAnsw
     if (status === "failed" || status === "blocked") summary.failureCount++;
     if (status === "unknown") summary.unknownCount++;
     if (action.kind === "model") summary.modelCount++;
-    if (action.kind === "tool") summary.toolCount++;
+    const timing = action.kind === "tool" ? timings.get(key) : undefined;
+    const approvalWaitMs = timing?.approvalWaitMs;
+    let durationMs = action.duration_ms;
+    if (action.kind === "tool") {
+      summary.toolCount++;
+      if (category === "other") summary.otherToolCount++;
+      // The legacy duration may include approval. Estimate execution only from tool.started.
+      const observed = timing?.started != null && actionEnd != null && actionEnd >= timing.started
+        ? actionEnd - timing.started : undefined;
+      const executionMs = timing?.executionMs ?? observed;
+      if (executionMs != null) summary.executionMs = (summary.executionMs ?? 0) + executionMs;
+      if (approvalWaitMs) summary.approvalWaitMs = (summary.approvalWaitMs ?? 0) + approvalWaitMs;
+      durationMs = executionMs ?? (approvalWaitMs ? undefined : action.duration_ms);
+    }
     if (category === "read") summary.readCount++;
     if (category === "search") summary.searchCount++;
     if (category === "list") summary.listCount++;
     if (category === "edit") summary.editCount++;
     if (category === "command") summary.commandCount++;
+    if (category === "image") summary.imageCount++;
+    if (category === "preview") summary.previewCount++;
+    if (category === "artifact") summary.artifactCount++;
     const file = stringFrom(record(action.input), "file_path", "path");
-    if (file && (category === "read" || category === "edit")) files.add(file);
+    if (file && ["read", "edit", "image", "preview", "artifact"].includes(category)) files.add(file);
     for (const path of batchPaths(action)) files.add(path);
     if (action.parent_agent_id && action.agent_id) agents.add(action.agent_id);
     // Empty successful model iterations are timing data, not user-facing reasoning.
     if (action.kind === "model" && !["failed", "blocked", "waiting", "unknown", "cancelled"].includes(status)) continue;
     const target = targetFor(action);
-    const exploration = ["read", "search", "list"].includes(category) && status === "completed";
+    const exploration = ["read", "search", "list"].includes(category) && status === "completed" && !approvalWaitMs;
     ordered.push({ seq, entry: {
       id, kind: exploration ? "exploration" : action.kind, status, label: labelFor(action),
       target, agentId: action.agent_id, agentLabel: agentLabel(run, action.agent_id, Boolean(action.parent_agent_id)),
-      durationMs: action.duration_ms, error: action.error ?? ((status === "failed" || status === "blocked" || status === "waiting" || status === "unknown") ? info?.reason ?? outputText : undefined),
+      durationMs, approvalWaitMs, error: action.error ?? ((status === "failed" || status === "blocked" || status === "waiting" || status === "unknown") ? info?.reason ?? outputText : undefined),
       inputText: inputFor(action), outputText, outputTruncated: record(action.output).truncated === true,
       actions: [action], count: 1, targets: batchPaths(action).length ? batchPaths(action) : target ? [target] : [],
       readCount: category === "read" ? 1 : 0, searchCount: category === "search" ? 1 : 0, listCount: category === "list" ? 1 : 0,

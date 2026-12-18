@@ -8,7 +8,7 @@ from pathlib import Path
 from codeagent.tools.base import ToolDefinition
 
 
-PLAN_READERS = frozenset({'read_file', 'read_image', 'repo_map', 'glob', 'grep', 'search_code',
+PLAN_READERS = frozenset({'read_file', 'read_image', 'render_preview', 'repo_map', 'glob', 'grep', 'search_code',
     'web_search', 'load_skill', 'search_memory', 'load_memory', 'load_tool_output',
     'load_context_history', 'compact', 'TaskGet', 'TaskList', 'ask_user',
     'inspect_project', 'project_diff', 'subagent_result', 'subagent_cancel'})

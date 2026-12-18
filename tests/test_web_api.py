@@ -285,6 +285,17 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual({item["id"]: item["status"] for item in history}, {old.id: "expired", worker.id: "allowed", lead.id: "pending"})
         self.assertEqual(self.client.get('/api/conversations/missing/approvals').status_code, 404)
 
+    def test_activity_history_preserves_tool_approval_intervals(self):
+        conversation = self.repository.create_conversation(workspace=self.workspace)
+        run = self.repository.create_run(conversation.id)
+        kinds = ["approval.requested", "approval.allowed", "approval.denied", "approval.expired"]
+        for kind in kinds:
+            self.repository.append_event(RunEvent(type=kind, run_id=run.id, conversation_id=conversation.id,
+                                                 payload={"approval_id": "a", "tool_use_id": "one"}))
+        events = self.client.get(f"/api/runs/{run.id}/activity").json()["events"]
+        self.assertEqual([event["type"] for event in events], kinds)
+        self.assertTrue(all(event["payload"]["approval_id"] == "a" for event in events))
+
     def test_activity_history_is_paginated_without_text_delta_replay(self):
         conversation = self.repository.create_conversation(workspace=self.workspace)
         run = self.repository.create_run(conversation.id)

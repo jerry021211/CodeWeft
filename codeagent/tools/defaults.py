@@ -17,6 +17,7 @@ from codeagent.skills import SkillLoader
 from codeagent.tools.memory import LoadMemoryTool, RememberTool, SearchMemoryTool
 from codeagent.tools.read import ReadFileTool
 from codeagent.tools.read_image import ReadImageTool
+from codeagent.tools.render_preview import RenderPreviewTool
 from codeagent.tools.repo_map import RepoMapTool
 from codeagent.tools.registry import ToolRegistry
 from codeagent.tools.skill import LoadSkillTool
@@ -39,6 +40,7 @@ def default_tools(
     compact_fn: Callable[[], str] | None = None,
     workspace_guard: WorkspaceGuard | None = None,
     vision_supported: bool | Callable[[], bool] = False,
+    browser_channel: str = "chrome",
     changed_files: set[str] | None = None,
     planning_backend: PlanningBackend | str = PlanningBackend.TODO,
     task_service: TaskService | None = None,
@@ -71,6 +73,7 @@ def default_tools(
     ]
     if workspace_guard is not None:
         tools.append(ReadImageTool(workspace_guard, vision_supported=vision_supported))
+        tools.append(RenderPreviewTool(workspace_guard, vision_supported=vision_supported, channel=browser_channel))
     if code_search_tool is not None:
         tools.append(code_search_tool)
     lsp_workspace = workspace_guard.root if workspace_guard is not None else None
@@ -121,6 +124,7 @@ def create_default_registry(
     compact_fn: Callable[[], str] | None = None,
     workspace_guard: WorkspaceGuard | None = None,
     vision_supported: bool | Callable[[], bool] = False,
+    browser_channel: str = "chrome",
     changed_files: set[str] | None = None,
     planning_backend: PlanningBackend | str = PlanningBackend.TODO,
     task_service: TaskService | None = None,
@@ -144,6 +148,7 @@ def create_default_registry(
         compact_fn=compact_fn,
         workspace_guard=workspace_guard,
         vision_supported=vision_supported,
+        browser_channel=browser_channel,
         changed_files=changed_files,
         planning_backend=planning_backend,
         task_service=task_service,

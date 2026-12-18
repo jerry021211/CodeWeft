@@ -13,6 +13,21 @@ from test_bash_process_guard import FakeProcess
 
 
 class RuntimePlatformTests(unittest.TestCase):
+    def test_modern_powershell_prefers_path_then_standard_install_before_legacy(self) -> None:
+        install = r"C:\Program Files\PowerShell\7\pwsh.exe"
+        executables = {
+            "pwsh": r"D:\tools\pwsh.exe",
+            install: install,
+            "powershell.exe": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        }
+        with patch.dict(os.environ, {"ProgramFiles": r"C:\Program Files"}, clear=True):
+            for candidate in ("pwsh", install):
+                detected = detect_runtime_platform(os_name="nt", which=executables.get)
+                self.assertEqual(detected.shell_name, "PowerShell")
+                self.assertEqual(detected.shell_executable, executables.pop(candidate))
+                command = "$ErrorActionPreference = 'Stop'\n& $program @args 2>&1"
+                self.assertEqual(detected.command_argv(command)[-1], command)
+
     def test_detects_windows_and_prefers_powershell(self) -> None:
         executables = {
             "powershell.exe": r"C:\Windows\System32\WindowsPowerShell\powershell.exe"
@@ -58,6 +73,8 @@ class RuntimePlatformTests(unittest.TestCase):
             result = tool.run("show-version")
 
         self.assertEqual(result.body, "ok\n")
+        self.assertEqual(result.result_metadata["shell_name"], "Test Shell")
+        self.assertEqual(result.archive.origin["shell_executable"], "test-shell")
         self.assertIn("Test OS", tool.definition.description)
         self.assertIn("Test Shell", tool.definition.description)
         run.assert_called_once_with(

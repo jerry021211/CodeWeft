@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import math
 import os
@@ -10,10 +11,11 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-import codecs
+from typing import BinaryIO
+
 from codeagent.context.output_archive import OutputArchive, log_page
 
 from codeagent.runtime.cancellation import CancelledError
@@ -141,15 +143,22 @@ class BashTool:
         key = hashlib.sha256((str(cwd) + "\0" + command).encode("utf-8")).hexdigest()
         started = time.monotonic()
         proc = None
-        archive = OutputArchive(self.output_root, origin={'cwd': str(cwd)})
+        archive = OutputArchive(self.output_root, origin={
+            "cwd": str(cwd),
+            "shell_name": self.runtime_platform.shell_name,
+            "shell_executable": self.runtime_platform.shell_executable,
+        })
         readers = []
         collector_errors = []
+
+        def recorded_result(output):
+            output.result_metadata = {"shell_name": self.runtime_platform.shell_name}
+            return log_page(archive.attach(output))
+
         def drain(pipe, channel):
-            decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
             try:
-                while chunk := pipe.read(8192):
-                    archive.append(decoder.decode(chunk), channel)
-                archive.append(decoder.decode(b'', final=True), channel)
+                for text in _decoded_chunks(pipe, fallback="oem" if os.name == "nt" else None):
+                    archive.append(text, channel)
             except (OSError, ValueError) as exc:
                 collector_errors.append(type(exc).__name__)
             finally:
@@ -200,9 +209,9 @@ class BashTool:
                 finish(complete=stopped)
                 if not isinstance(exc, subprocess.TimeoutExpired):
                     exc.process_id, exc.process_running = proc.pid, not stopped
-                    exc.tool_output = log_page(archive.attach(ToolOutput('Cancelled after execution started.',
+                    exc.tool_output = recorded_result(ToolOutput('Cancelled after execution started.',
                         status='error', exit_code=proc.poll(), outcome='cancelled', process_id=proc.pid,
-                        process_running=not stopped)))
+                        process_running=not stopped))
                     raise
                 timed_out = True
             else:
@@ -216,7 +225,7 @@ class BashTool:
                                                                    else archive.prefix + '\n' + archive.tail),
                                 process_id=proc.pid, process_running=cleanup_unknown or proc.poll() is None,
                                 duration_seconds=time.monotonic() - started)
-            return log_page(archive.attach(result))
+            return recorded_result(result)
         except (CancelledError, ExecutionStopped, KeyboardInterrupt):
             if not archive.finished:
                 finish(False)
@@ -230,7 +239,7 @@ class BashTool:
                 outcome='permission_denied' if isinstance(exc, PermissionError) else 'infrastructure_error',
                 process_id=proc.pid if proc else None, process_running=not stopped,
                 exit_code=proc.poll() if proc else None, duration_seconds=time.monotonic() - started)
-            return log_page(archive.attach(result))
+            return recorded_result(result)
         finally:
             if not archive.finished:
                 finish(False)
@@ -301,6 +310,21 @@ class BashTool:
             if new_dir.is_dir():
                 self._cwd = new_dir
                 current_cwd = new_dir
+
+
+def _decoded_chunks(pipe: BinaryIO, *, fallback: str | None) -> Iterator[str]:
+    """Prefer UTF-8, falling back per pipe for Windows console code pages."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="strict" if fallback else "replace")
+    while True:
+        chunk = pipe.read(8192)
+        try:
+            yield decoder.decode(chunk, final=not chunk)
+        except UnicodeDecodeError as exc:
+            # The failed buffer includes pending bytes from a split character.
+            decoder = codecs.getincrementaldecoder(fallback)(errors="replace")
+            yield decoder.decode(exc.object, final=not chunk)
+        if not chunk:
+            return
 
 
 def _result_signature(output: str) -> str:

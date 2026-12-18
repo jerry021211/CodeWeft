@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 from uuid import uuid4
-from xml.parsers import expat
 
 from codeagent.events import EventEmitter
 from codeagent.tools.base import ToolDefinition, ToolOutput, parameter_error
 from codeagent.tools.read import read_workspace_snapshot
+from codeagent.tools.render_preview import validate_svg
 from codeagent.tools.workspace import WorkspaceGuard
 
 if TYPE_CHECKING:
@@ -39,27 +39,6 @@ MAX_RUN_BYTES = 64 * 1024 * 1024
 MAX_RUN_FILES = 20
 
 
-def _validate_svg(data: bytes) -> None:
-    # Check structure without building a tree, resolving entities or claiming
-    # to have performed a visual inspection.
-    parser = expat.ParserCreate(encoding="UTF-8", namespace_separator=" ")
-
-    def root(name, attrs):
-        if name != "http://www.w3.org/2000/svg svg":
-            raise ValueError('Standalone SVG requires <svg xmlns="http://www.w3.org/2000/svg"> as its root.')
-        parser.StartElementHandler = None
-
-    def reject_doctype(*args):
-        raise ValueError("SVG documents with a DOCTYPE cannot be delivered.")
-
-    parser.StartElementHandler = root
-    parser.StartDoctypeDeclHandler = reject_doctype
-    try:
-        parser.Parse(data, True)
-    except expat.ExpatError as exc:
-        raise ValueError(f"Invalid SVG XML at line {exc.lineno}, column {exc.offset}.") from exc
-
-
 def _check_delivery_path(path: Path, guard: WorkspaceGuard) -> None:
     parts = path.relative_to(guard.root).parts
     if any(":" in part or part.casefold() in {".git", ".ssh", ".aws", ".codeagent"}
@@ -77,7 +56,7 @@ def _snapshot(guard: WorkspaceGuard, file_path: str) -> tuple[str, str, bytes]:
         guard, file_path, max_bytes=MAX_FILE_BYTES, check_path=lambda path: _check_delivery_path(path, guard),
     )
     if path.suffix.lower() == ".svg":
-        _validate_svg(data)
+        validate_svg(data)
         mime = "image/svg+xml"
     else:
         mime = mimetypes.guess_type("file" + path.suffix.lower())[0] or "application/octet-stream"

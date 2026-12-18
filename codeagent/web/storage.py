@@ -2204,6 +2204,7 @@ class SQLiteRepository(PlanStorage, ScheduleStorage):
             types = (
                 "model.started", "model.completed", "model.failed",
                 "tool.requested", "tool.started", "tool.completed", "tool.failed",
+                "approval.requested", "approval.allowed", "approval.denied", "approval.expired",
                 "artifact.registered",
                 "tool.blocked", "tool.cancelled", "tool.interrupted",
                 "subagent.started", "subagent.completed", "subagent.failed",

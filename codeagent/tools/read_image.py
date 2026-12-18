@@ -15,6 +15,7 @@ from codeagent.tools.workspace import WorkspaceGuard
 MAX_PIXELS = 16_000_000
 MAX_EDGE = 1280
 MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+IMAGE_TOOLS = frozenset({'read_image', 'render_preview'})
 
 
 def _preview(image):
@@ -33,6 +34,16 @@ def _preview(image):
         if buffer.tell() <= MAX_PREVIEW_BYTES:
             return buffer.getvalue(), pixels.size
     raise ValueError('Image preview exceeds its size limit')
+
+
+def image_result(image, name: str, summary: str) -> ToolOutput:
+    """Attach only the normalized pixels to the next model request."""
+    preview, (width, height) = _preview(image)
+    result = ToolOutput(summary + f' First frame preview: {width}x{height}.')
+    result.image_block = user_content('', [{
+        'name': name, 'media_type': 'image/png', 'data': base64.b64encode(preview).decode('ascii'),
+    }])[0]
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,13 +81,7 @@ class ReadImageTool:
                 supported = self.vision_supported
                 if not (supported() if callable(supported) else supported):
                     return ToolOutput(summary + ' 当前模型未确认支持视觉输入，仅返回元数据，未发送图片。')
-                preview, (width, height) = _preview(image)
+                return image_result(image, path.name, summary)
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             return ToolOutput('Error: invalid or unsupported image. Use PNG, JPEG, GIF or WebP.',
                               status='error', outcome='invalid_image')
-
-        result = ToolOutput(summary + f' First frame preview: {width}x{height}.')
-        result.image_block = user_content('', [{
-            'name': path.name, 'media_type': 'image/png', 'data': base64.b64encode(preview).decode('ascii'),
-        }])[0]
-        return result

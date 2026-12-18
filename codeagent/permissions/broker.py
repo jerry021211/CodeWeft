@@ -17,7 +17,7 @@ from codeagent.runtime.activity import ExecutionActivity
 
 PermissionPrompt = Callable[[str, dict[str, Any], str], bool]
 _execution = ContextVar("permission_execution", default=None)
-_tool_id = ContextVar("permission_tool_id", default="")
+_tool = ContextVar("permission_tool", default=None)
 _stdin_lock = threading.RLock()
 
 
@@ -30,13 +30,32 @@ def permission_execution(activity, cancellation, agent_id):
         _execution.reset(token)
 
 
+@dataclass(slots=True)
+class _PermissionTool:
+    id: str
+    wait_seconds: float = 0.0
+
+
 @contextmanager
 def permission_tool(tool_id):
-    token = _tool_id.set(tool_id)
+    tool = _PermissionTool(tool_id)
+    token = _tool.set(tool)
+    try:
+        yield tool
+    finally:
+        _tool.reset(token)
+
+
+@contextmanager
+def approval_wait():
+    """Measure only requests for a decision, including denied or cancelled waits."""
+    tool = _tool.get()
+    started = time.monotonic()
     try:
         yield
     finally:
-        _tool_id.reset(token)
+        if tool is not None:
+            tool.wait_seconds += time.monotonic() - started
 
 
 class PermissionBroker(Protocol):
@@ -205,6 +224,7 @@ class WaitingPermissionBroker:
         if effective_timeout is not None and effective_timeout < 0:
             raise ValueError("timeout must be non-negative or None")
 
+        tool = _tool.get()
         request = PermissionRequest(
             id=uuid.uuid4().hex,
             tool_name=str(tool_name),
@@ -213,7 +233,7 @@ class WaitingPermissionBroker:
             created_at=datetime.now(timezone.utc),
             timeout=effective_timeout,
             agent_id=_execution.get()[2] if _execution.get() else "",
-            tool_use_id=_tool_id.get(),
+            tool_use_id=tool.id if tool is not None else "",
         )
         pending = _PendingRequest(request=request)
         with self._lock:

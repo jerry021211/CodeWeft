@@ -18,6 +18,7 @@ from codeagent.tools.memory import (
 )
 from codeagent.tools.read import ReadFileTool
 from codeagent.tools.read_image import ReadImageTool
+from codeagent.tools.render_preview import RenderPreviewTool
 from codeagent.tools.repo_map import RepoMapTool
 from codeagent.tools.runtime_data import LoadContextHistoryTool, LoadToolOutputTool
 from codeagent.tools.registry import ToolRegistry, tool_request_hash, tool_schema_hash
@@ -63,6 +64,7 @@ __all__ = [
     "LoadToolOutputTool",
     "ReadFileTool",
     "ReadImageTool",
+    "RenderPreviewTool",
     "RepoMapTool",
     "REMEMBER_TOOL_NAME",
     "SUBAGENT_TOOL_NAME",

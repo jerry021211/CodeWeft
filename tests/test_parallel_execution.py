@@ -6,18 +6,22 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from codeagent import Agent, AgentConfig, ToolDefinition, ToolRegistry, ModelResponse, HookManager
 from codeagent.context import ContextConfig, ContextManager
 from codeagent.events import EventEmitter, CallbackEventSink, TokenUsage, RunEvent
+from codeagent.hooks import create_default_hooks
 from codeagent.hooks.loop_guard import LoopGuardConfig
-from codeagent.messages import validate_tool_history
+from codeagent.messages import ToolUse, validate_tool_history
+from codeagent.permissions import PermissionPolicy
 from codeagent.permissions.broker import WaitingPermissionBroker, permission_execution
 from codeagent.runtime import CancellationToken, CancelledError
 from codeagent.runtime.activity import ExecutionActivity
 from codeagent.runtime.execution import RunBudget
 from codeagent.runtime.parallel import Admission, ParallelConfig
+from codeagent.runtime.tool_executor import submit
 from codeagent.web.storage import SQLiteRepository, RecordNotFoundError
 
 
@@ -63,6 +67,90 @@ class ParallelTests(unittest.TestCase):
         tools = ToolRegistry()
         tools.register_handler(ToolDefinition("probe", "", {"type": "object"}, effect="read", reentrant=True), callback)
         return tools
+
+    def timing_clock(self):
+        clock = SimpleNamespace(now=0.0)
+        clock.monotonic = lambda: clock.now
+        for target in ("codeagent.agent.time", "codeagent.permissions.broker.time"):
+            self.enterContext(patch(target, clock))
+        return clock
+
+    def test_tool_execution_excludes_approval_and_other_hooks(self):
+        clock = self.timing_clock()
+
+        def approve(request):
+            self.assertEqual(request.tool_use_id, "approved")
+            clock.now += 17.13
+            broker.resolve(request.id, True)
+
+        def handler(command):
+            clock.now += 2.91
+            return "ok"
+
+        def other_hook(*_):
+            clock.now += 1
+
+        broker = WaitingPermissionBroker(on_request=approve)
+        hooks = create_default_hooks(permission_policy=PermissionPolicy(broker=broker), log=lambda _: None)
+        hooks.observe("PreToolUse", other_hook)
+        hooks.observe("PostToolUse", other_hook)
+        tools = ToolRegistry()
+        tools.register_handler(ToolDefinition("bash", "", {}), handler)
+        agent = self.agent(Client(), tools, hooks=hooks)
+        agent._execute_tools([ToolUse("approved", "bash", {"command": "Remove-Item test.txt"}),
+                              ToolUse("ordinary", "bash", {"command": "Get-Location"})])
+        self.assertEqual([e.payload["approval_wait_ms"] for e in self.events if e.type == "tool.started"], [17130, 0])
+        completed = [e.payload for e in self.events if e.type == "tool.completed"]
+        self.assertEqual([(p["approval_wait_ms"], p["execution_ms"], p["duration_ms"]) for p in completed],
+                         [(17130, 2910, 22040), (0, 2910, 4910)])
+
+    def test_parallel_reader_finishes_before_sibling_approval_returns(self):
+        clock = self.timing_clock()
+        futures = []
+
+        def capture(*args):
+            futures.append(submit(*args))
+            return futures[-1]
+
+        def ask(name, params, reason):
+            if params["number"] == 1:
+                clock.now += 1
+                return True
+            clock.now += 8
+            return False
+
+        def reader(number):
+            clock.now += 2
+            return str(number)
+
+        hooks = create_default_hooks(permission_policy=PermissionPolicy(ask=ask), log=lambda _: None)
+        hooks.observe("PreToolUse", lambda tool: futures[0].result(timeout=3) if tool.id == "2" else None)
+        tools = ToolRegistry()
+        name = "mcp__example__lookup"
+        tools.register_handler(ToolDefinition(name, "", {}, effect="read", reentrant=True), reader)
+        agent = self.agent(Client(), tools, hooks=hooks)
+        with patch("codeagent.agent.submit", capture):
+            agent._execute_tools([ToolUse(str(i), name, {"number": i}) for i in (1, 2)])
+        first, = (e.payload for e in self.events if e.type == "tool.completed")
+        denied, = (e.payload for e in self.events if e.type == "tool.blocked")
+        self.assertEqual((first["approval_wait_ms"], first["execution_ms"]), (1000, 2000))
+        self.assertEqual((denied["approval_wait_ms"], denied["execution_ms"]), (8000, 0))
+        self.assertEqual(len(futures), 1)
+
+    def test_cancelled_approval_has_no_execution_time(self):
+        clock = self.timing_clock()
+
+        def cancel(*_):
+            clock.now += 5
+            raise CancelledError("cancelled")
+
+        hooks = create_default_hooks(permission_policy=PermissionPolicy(ask=cancel), log=lambda _: None)
+        agent = self.agent(Client(), hooks=hooks)
+        with self.assertRaises(CancelledError):
+            agent._execute_tools([ToolUse("cancelled", "bash", {"command": "Remove-Item test.txt"})])
+        cancelled, = (e.payload for e in self.events if e.type == "tool.cancelled")
+        self.assertFalse(any(e.type == "tool.started" for e in self.events))
+        self.assertEqual((cancelled["approval_wait_ms"], cancelled["execution_ms"]), (5000, 0))
 
     def test_readers_overlap_and_history_retains_request_order(self):
         barrier = threading.Barrier(2)

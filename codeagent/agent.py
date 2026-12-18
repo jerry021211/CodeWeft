@@ -49,6 +49,7 @@ from codeagent.runtime.subagents import SubagentRuntime
 from codeagent.runtime.tool_executor import batches, submit
 from codeagent.tracing import trace_run
 from codeagent.tools.read import with_read_feedback
+from codeagent.tools.read_image import IMAGE_TOOLS
 from codeagent.tools.base import ToolDefinition, ToolOutput, normalize_tool_output
 from codeagent.tools import (
     COMPACT_TOOL_NAME,
@@ -860,7 +861,7 @@ class Agent:
                     raise ValueError("工具结果格式化数量不匹配")
                 for tool, result, output in zip(tool_uses, results, outputs):
                     image = getattr(output, "image_block", None)
-                    if tool.name == "read_image" and image and not result.get("is_error") and primary is None:
+                    if tool.name in IMAGE_TOOLS and image and not result.get("is_error") and primary is None:
                         self.context.pending_images[tool.id] = image
                     # History retains the bounded page and facts, not render
                     # closures that could keep a complete remote payload alive.
@@ -904,10 +905,30 @@ class Agent:
             return "subagents"
         return "tools" if self.tools.parallel_safe(tool.name) else None
 
-    def _pre_tool(self, tool):
-        with permission_tool(tool.id):
-            self.hooks.notify("PreToolUse", tool)
-            return self.hooks.decide("PreToolUse", tool)
+    def _pre_tool(self, tool, execution):
+        with permission_tool(tool.id) as permission:
+            try:
+                self.hooks.notify("PreToolUse", tool)
+                return self.hooks.decide("PreToolUse", tool)
+            finally:
+                execution["approval_wait_ms"] = round(permission.wait_seconds * 1000)
+
+    def _tool_started(self, tool, execution):
+        self.event_emitter.emit("tool.started", {
+            "tool_use_id": tool.id, "name": tool.name,
+            "input": _public_tool_input(tool.name, tool.input),
+            "approval_wait_ms": execution["approval_wait_ms"],
+        })
+        execution["run_started"] = time.monotonic()
+
+    def _run_tool(self, tool, execution, *, bind_runtime=True):
+        try:
+            return self._execute_tool_with_retry(
+                tool, bind_runtime=bind_runtime, observation_packets=execution.setdefault("observation_packets", []),
+            )
+        finally:
+            # Stop the clock in the worker, even if the coordinator is waiting for a sibling's approval.
+            execution["run_finished"] = time.monotonic()
 
     def _dispatch_tools(self, calls, results, executions):
         image_count = 0
@@ -916,7 +937,7 @@ class Agent:
                 self._execute_parallel(kind, indices, calls, results, executions)
             else:
                 index = indices[0]
-                if calls[index].name == "read_image" and image_count >= MAX_ATTACHMENTS:
+                if calls[index].name in IMAGE_TOOLS and image_count >= MAX_ATTACHMENTS:
                     results[index]["content"] = ToolOutput(
                         f"Error: at most {MAX_ATTACHMENTS} image previews per batch.", status="error",
                     )
@@ -934,7 +955,7 @@ class Agent:
         if self._loop_guard is not None:
             self._loop_guard.budget.reserve("tool")
         execution["started"] = time.monotonic()
-        blocked = self._pre_tool(tool)
+        blocked = self._pre_tool(tool, execution)
         self._check_cancelled()
         if blocked is not None:
             if isinstance(blocked, HookDecision):
@@ -947,10 +968,7 @@ class Agent:
                                     status="blocked", outcome="permission")
                 status = "blocked"
         else:
-            self.event_emitter.emit("tool.started", {
-                "tool_use_id": tool.id, "name": tool.name,
-                "input": _public_tool_input(tool.name, tool.input),
-            })
+            self._tool_started(tool, execution)
             activity = self.execution_activity
             timeout = tool.input.get("timeout", 120)
             if not (isinstance(timeout, (int, float)) and math.isfinite(timeout) and timeout > 0):
@@ -967,7 +985,7 @@ class Agent:
                 execution["status"] = "unknown"
                 result["content"] = "执行结果未知：调用过程中被中断，未收到完整结果。操作可能已产生副作用，请先核实实际状态，不要自动重复执行。"
                 try:
-                    output = self._execute_tool_with_retry(tool, observation_packets=execution.setdefault('observation_packets', []))
+                    output = self._run_tool(tool, execution)
                 except BaseException as exc:
                     captured = getattr(exc, 'tool_output', None)
                     if captured is not None:
@@ -1031,7 +1049,7 @@ class Agent:
         batch_cancel = CancellationToken(parent=self.cancellation)
         executor = ThreadPoolExecutor(max_workers=self.config.parallel.max_tools,
                                       thread_name_prefix="codeagent-tool") if kind == "tools" else None
-        def execute_reader(tool, started, observation_packets):
+        def execute_reader(tool, started, execution):
             budget = self._loop_guard.budget if self._loop_guard else None
             with budget.running() if budget else nullcontext():
                 def check():
@@ -1040,16 +1058,15 @@ class Agent:
                 with self.tool_admission.enter(check), admission("tools").enter(check):
                     check()
                     started.set()
-                    self.event_emitter.emit("tool.started", {"tool_use_id": tool.id, "name": tool.name,
-                        "input": _public_tool_input(tool.name, tool.input)})
-                    return self._execute_tool_with_retry(tool, bind_runtime=False, observation_packets=observation_packets)
+                    self._tool_started(tool, execution)
+                    return self._run_tool(tool, execution, bind_runtime=False)
         try:
             for index in indices:
                 tool, result, execution = calls[index], results[index], executions[index]
                 self._check_execution()
                 if self._loop_guard:
                     self._loop_guard.budget.reserve("tool")
-                blocked = self._pre_tool(tool)
+                blocked = self._pre_tool(tool, execution)
                 self._check_cancelled()
                 if blocked is not None:
                     if isinstance(blocked, HookDecision):
@@ -1067,8 +1084,7 @@ class Agent:
                     continue
                 execution["started"] = time.monotonic()
                 if kind == "subagents":
-                    self.event_emitter.emit("tool.started", {"tool_use_id": tool.id, "name": tool.name,
-                        "input": _public_tool_input(tool.name, tool.input)})
+                    self._tool_started(tool, execution)
                 execution["status"] = "unknown"
                 result["content"] = "执行结果未知：调用过程中被中断，未收到完整结果。请先核实，不要自动重放。"
                 if kind == "subagents":
@@ -1087,11 +1103,11 @@ class Agent:
                     if record.background:
                         self._commit_parallel_output(tool, result, execution, self._subagent_runtime.result(record.id))
                     else:
-                        futures[record.future] = index
+                        futures[record.future] = (index, record)
                 else:
                     started = Event()
-                    future = submit(executor, execute_reader, tool, started, execution.setdefault('observation_packets', []))
-                    futures[future] = index
+                    future = submit(executor, execute_reader, tool, started, execution)
+                    futures[future] = (index, None)
                     started_signals[future] = started
         except BaseException as exc:
             error = exc
@@ -1115,7 +1131,9 @@ class Agent:
                             self._subagent_runtime.cancel_futures(pending)
                     done, pending = wait_futures(pending, timeout=0.05, return_when=FIRST_COMPLETED)
                     for future in done:
-                        index = futures[future]
+                        index, record = futures[future]
+                        if record is not None and record.finished is not None:
+                            executions[index]["run_finished"] = record.finished
                         try:
                             output = future.result()
                             returned[index] = normalize_tool_output(output)
@@ -1211,12 +1229,17 @@ class Agent:
         event_type = {"success": "completed", "error": "failed", "blocked": "blocked", "unknown": "interrupted", "cancelled": "cancelled"}[status]
         execution["emitted"] = True
         started = execution["started"]
+        now = time.monotonic()
+        run_started = execution.get("run_started")
+        run_finished = execution.get("run_finished", now)
         self.event_emitter.emit(f"tool.{event_type}", {
             "tool_use_id": tool.id, "name": tool.name,
             "input": _public_tool_input(tool.name, tool.input),
             "output": _public_tool_output(result["content"]),
             "reason": result["content"] if status in {"blocked", "unknown", "cancelled"} else None,
-            "duration_ms": round((time.monotonic() - started) * 1000) if started is not None else 0,
+            "duration_ms": round((now - started) * 1000) if started is not None else 0,
+            "execution_ms": round((run_finished - run_started) * 1000) if run_started is not None else 0,
+            "approval_wait_ms": execution.get("approval_wait_ms", 0),
             "status": status, "exit_code": execution.get("exit_code"),
             "outcome": execution.get("outcome", ""),
             "process_id": execution.get("process_id"),

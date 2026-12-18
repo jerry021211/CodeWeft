@@ -164,6 +164,25 @@ class VisualDeliveryTests(unittest.TestCase):
         self.assertTrue(results[2]["is_error"])
         self.assertIn("at most 2", results[2]["content"])
 
+    def test_rendered_snapshot_shares_image_budget_and_is_consumed_once(self):
+        (self.workspace / "bird.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        client = Client([call("read_image", "picture.png", "photo"),
+                         call("render_preview", "bird.svg", "svg"),
+                         call("render_preview", "bird.svg", "excess")],
+                        [call("read_file", "notes.txt", "text")], advertised=("text", "image"))
+        agent = self.agent(client, read_only=True)
+        with patch("codeagent.agent.MAX_ATTACHMENTS", 2), patch(
+            "codeagent.tools.render_preview._render", return_value=(self.workspace / "picture.png").read_bytes(),
+        ) as render:
+            agent.run("Inspect the picture and the SVG.")
+        render.assert_called_once()
+        self.assertEqual([len(blocks(m, "image")) for m in client.messages], [0, 2, 0])
+        results = blocks(client.messages[1], "tool_result")
+        self.assertEqual([b["tool_use_id"] for b in results], ["photo", "svg", "excess"])
+        self.assertIn("XML valid", results[1]["content"])
+        self.assertIn("at most 2", results[2]["content"])
+        self.assertNotIn("iVBOR", json.dumps(agent.messages))
+
     def test_text_only_model_can_deliver_an_svg_in_two_calls(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="12"/></svg>'
         client = Client([call("write_file", "bird.svg", "write", content=svg)],
@@ -194,3 +213,4 @@ class VisualDeliveryTests(unittest.TestCase):
                 tools = self.agent(Client(), **options).tools
                 self.assertNotIn("register_artifact", tools)
                 self.assertIn("read_image", tools)
+                self.assertIn("render_preview", tools)

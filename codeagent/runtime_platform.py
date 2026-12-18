@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import shutil
 import sys
@@ -11,6 +12,17 @@ from typing import Callable
 
 
 WhichCommand = Callable[[str], str | None]
+
+
+def _windows_shells():
+    yield "pwsh", "PowerShell"
+    # A GUI or service can still have the PATH from before the MSI install.
+    for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        root = os.environ.get(variable)
+        if root and ntpath.isabs(root):
+            yield ntpath.join(root, "PowerShell", "7", "pwsh.exe"), "PowerShell"
+    yield "powershell.exe", "Windows PowerShell"
+    yield "powershell", "Windows PowerShell"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,11 +65,7 @@ def detect_runtime_platform(
     detected_sys_platform = sys.platform if sys_platform is None else sys_platform
 
     if detected_os_name == "nt" or detected_sys_platform.startswith("win"):
-        for candidate, display_name in (
-            ("pwsh", "PowerShell"),
-            ("powershell.exe", "Windows PowerShell"),
-            ("powershell", "Windows PowerShell"),
-        ):
+        for candidate, display_name in _windows_shells():
             executable = which(candidate)
             if executable:
                 return RuntimePlatform(

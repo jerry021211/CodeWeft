@@ -207,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         lsp_config=env.lsp_config,
         workspace_guard=WorkspaceGuard(workspace),
         vision_supported=lambda: supports_images(client, env.model_id, env.input_modalities),
+        browser_channel=env.browser_channel,
         code_search_tool=SearchCodeTool(
             workspace, data_paths.code_index_dir(workspace), client=client, model=env.model_id,
             embedding_config=env.embedding_config,
@@ -375,6 +376,7 @@ def create_default_subagent_environment(
         lsp_config=env.lsp_config,
         workspace_guard=WorkspaceGuard(workspace),
         vision_supported=lambda: supports_images(client, env.model_id, env.input_modalities),
+        browser_channel=env.browser_channel,
         code_search_tool=SearchCodeTool(workspace, RuntimeDataPaths(env.data_dir).code_index_dir(workspace),
                                         embedding_config=env.embedding_config),
         todo_store=todo_store,

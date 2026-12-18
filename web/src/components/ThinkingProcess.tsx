@@ -1,5 +1,5 @@
 import { memo, useId, useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, CircleAlert, CircleMinus, FileCode2, FilePenLine, FolderSearch, RotateCcw, Search, Terminal, Users } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleMinus, FileCode2, FilePenLine, FolderSearch, Image, Paperclip, RotateCcw, Search, Terminal, Users } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { RunViewState } from "@/store/runStore";
@@ -27,7 +27,13 @@ export const ThinkingProcess = memo(function ThinkingProcess({ run }: { run: Run
     summary.searchCount + summary.listCount && `搜索 ${summary.searchCount + summary.listCount} 次`,
     summary.editCount && `编辑 ${summary.editCount} 次`,
     summary.commandCount && `命令 ${summary.commandCount} 次`,
+    summary.imageCount && `读取图片 ${summary.imageCount} 次`,
+    summary.previewCount && `渲染预览 ${summary.previewCount} 次`,
+    summary.artifactCount && `登记附件 ${summary.artifactCount} 次`,
+    summary.otherToolCount && `其他工具 ${summary.otherToolCount} 次`,
     summary.agentCount && `${summary.agentCount} 个子任务`,
+    summary.approvalWaitMs && `审批等待累计 ${formatDuration(summary.approvalWaitMs)}`,
+    summary.executionMs != null && `工具执行累计 ${formatDuration(summary.executionMs)}`,
   ].filter(Boolean);
 
   return (
@@ -70,6 +76,7 @@ function StepIcon({ entry, active }: { entry: ProcessEntry; active: boolean }) {
   if (active && entry.status === "running") return <Spinner className="size-3.5" />;
   if (entry.status === "failed" || entry.status === "blocked" || entry.status === "waiting" || entry.status === "unknown") return <CircleAlert className={cx("size-3.5", entry.status === "failed" ? "text-danger" : "text-warning")} />;
   const Icon = entry.kind === "exploration" ? FolderSearch : entry.kind === "subagent" ? Users : entry.kind === "recovery" ? RotateCcw
+    : entry.label === "登记附件" ? Paperclip : /读取图片|渲染预览/.test(entry.label) ? Image
     : isCommand(entry) ? Terminal : /修改|写入|应用修改/.test(entry.label) ? FilePenLine : /搜索|查找/.test(entry.label) ? Search : FileCode2;
   return <Icon className="size-3.5" />;
 }
@@ -117,7 +124,12 @@ export const ProcessStep = memo(function ProcessStep({ entry, active }: { entry:
               </span>
               {entry.target && <span title={entry.target} className={cx("mt-0.5 block truncate font-mono text-[11px]", isCommand(entry) ? "text-ink" : "text-ink-muted/80")}>{isCommand(entry) && <span className="mr-1.5 text-ink-faint">$</span>}{entry.target}</span>}
             </button>
-            {entry.durationMs != null && <span className="shrink-0 text-[10px] tabular-nums text-ink-faint">{formatDuration(entry.durationMs)}</span>}
+            {(entry.approvalWaitMs || entry.durationMs != null) ? (
+              <span className="flex shrink-0 flex-col items-end text-[10px] tabular-nums text-ink-faint">
+                {Boolean(entry.approvalWaitMs) && <span>审批等待 {formatDuration(entry.approvalWaitMs)}</span>}
+                {entry.durationMs != null && <span>{entry.approvalWaitMs ? "执行 " : ""}{formatDuration(entry.durationMs)}</span>}
+              </span>
+            ) : null}
           </div>
           {entry.error && <div className={cx("mt-2 rounded-md border-l-2 px-3 py-2 text-[11px]", entry.status === "unknown" || entry.status === "waiting" ? "border-warning/50 bg-warning/5 text-warning" : "border-danger/50 bg-danger/5 text-danger")}><ExpandableText text={entry.error} /></div>}
           {expanded && hasDetails && (
