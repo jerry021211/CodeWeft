@@ -93,8 +93,8 @@ class ModelWindowCache:
                                       "context_window_model": row["id"]}
                         else:
                             result = unknown("missing_window" if row is not None else "model_not_found")
-                        # Context aliases do not establish input capabilities.
-                        if row is not None and row["id"] == model:
+                        # All capabilities come from the same exact or officially aliased row.
+                        if row is not None:
                             inputs = row.get("input_modalities")
                             if inputs is None and isinstance(row.get("modalities"), dict):
                                 inputs = row["modalities"].get("input")

@@ -74,21 +74,47 @@ class ModelMetadataTests(unittest.TestCase):
 
     def test_official_alias_uses_live_metadata_only_on_official_endpoint(self):
         def get(*args, **kwargs):
-            return httpx.Response(200, json={"data": [{"id": "deepseek-flash", "context_window": 1048576}]})
+            return httpx.Response(200, json={"data": [{
+                "id": "deepseek-flash", "context_window": 1048576,
+                "input_modalities": ["text", "image"],
+                "effort": {"supported_levels": ["low", "high"], "default_level": "high"},
+            }]})
         cache = ModelWindowCache(get=get)
         official = cache.resolve(base_url="https://api.deepseek.com/anthropic", api_key="key", model="deepseek-v4-flash")
         self.assertEqual(official["context_window_tokens"], 1048576)
         self.assertEqual(official["context_window_model"], "deepseek-flash")
-        gateway = cache.resolve(base_url="https://gateway.test", api_key="key", model="deepseek-v4-flash")
-        self.assertEqual(gateway["context_window_tokens"], 0)
+        self.assertEqual(official["input_modalities"], ("text", "image"))
+        self.assertEqual(official["reasoning_supported_levels"], ("low", "high"))
+        self.assertEqual(official["reasoning_default_level"], "high")
+        for host in ("gateway.test", "api.deepseek.com.example"):
+            gateway = cache.resolve(base_url=f"https://{host}", api_key="key", model="deepseek-v4-flash")
+            self.assertEqual(gateway["context_window_tokens"], 0)
+            self.assertNotIn("input_modalities", gateway)
+            self.assertNotIn("reasoning_supported_levels", gateway)
+
+    def test_alias_uses_declared_inputs_independently_of_window_or_name(self):
+        for fields, expected in (({"modalities": {"input": ["text", "image"]}}, ("text", "image")),
+                                 ({"input_modalities": ["text"]}, ("text",)),
+                                 ({"context_window": 1048576}, None),
+                                 ({"input_modalities": "image"}, None)):
+            with self.subTest(fields=fields):
+                row = {"id": "deepseek-flash", **fields}
+                cache = ModelWindowCache(get=lambda *a, **k: httpx.Response(200, json={"data": [row]}))
+                info = cache.resolve(base_url="https://api.deepseek.com/v1", protocol="openai_chat",
+                                     api_key="key", model="deepseek-v4-flash-vision-exp")
+                self.assertEqual(info.get("input_modalities"), expected)
 
     def test_exact_model_takes_precedence_over_compatibility_alias(self):
         cache = ModelWindowCache(get=lambda *a, **k: httpx.Response(200, json={"data": [
-            {"id": "deepseek-flash", "context_window": 2000000},
-            {"id": "deepseek-v4-flash", "context_window": 1000000},
+            {"id": "deepseek-flash", "context_window": 2000000, "input_modalities": ["text", "image"]},
+            {"id": "deepseek-v4-flash", "context_window": 1000000, "input_modalities": ["text"]},
+            {"id": "deepseek-v4-flash-vision-exp", "context_window": 1000000},
         ]}))
         result = cache.resolve(base_url="https://api.deepseek.com", api_key="key", model="deepseek-v4-flash")
         self.assertEqual(result["context_window_tokens"], 1000000)
+        self.assertEqual(result["input_modalities"], ("text",))
+        missing = cache.resolve(base_url="https://api.deepseek.com", api_key="key", model="deepseek-v4-flash-vision-exp")
+        self.assertNotIn("input_modalities", missing)
 
     def test_discovery_overrides_manual_window_even_on_failure(self):
         manager = ContextManager(config=ContextConfig(context_window_tokens=99999, model_context_windows={"a": 123456}))

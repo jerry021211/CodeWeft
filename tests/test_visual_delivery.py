@@ -122,14 +122,15 @@ class VisualDeliveryTests(unittest.TestCase):
                     self.assertIn("未发送图片", text)
                     self.assertNotIn("iVBOR", json.dumps(client.messages))
 
-    def test_discovery_checks_exact_input_capability_without_assuming_from_context_alias(self):
+    def test_discovery_reads_explicit_inputs_for_exact_models_and_official_aliases(self):
         rows = [{"id": "a", "input_modalities": ["text", "image"]},
                 {"id": "b", "modalities": {"input": ["image"], "output": ["text"]}},
                 {"id": "c", "input_modalities": "image"},
                 {"id": "deepseek-flash", "input_modalities": ["image"], "context_window": 1000}]
         cache = ModelWindowCache(get=lambda *a, **k: httpx.Response(200, json={"data": rows}))
         for model, expected in (("a", ("text", "image")), ("b", ("image",)), ("c", None),
-                                ("deepseek-v4-flash", None), ("unknown-vision", None)):
+                                ("deepseek-v4-flash", ("image",)), ("deepseek-v4-flash-custom", None),
+                                ("unknown-vision", None)):
             info = cache.resolve(base_url="https://api.deepseek.com", api_key="test", model=model)
             self.assertEqual(info.get("input_modalities"), expected)
 
