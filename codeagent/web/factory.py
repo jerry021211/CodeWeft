@@ -34,6 +34,7 @@ from codeagent.mcp.approval import is_bundled_browser
 from codeagent.mcp.config import load_mcp_servers
 from codeagent.mcp.trust import McpTrustStore
 from codeagent.messages import reconcile_tool_history
+from codeagent.model_metadata import supports_images
 from codeagent.memory import MemoryAccessController, MemoryWriteBlocked
 from codeagent.permissions import PermissionPolicy, WaitingPermissionBroker
 from codeagent.runtime import CancellationToken, RuntimeDataPaths
@@ -41,6 +42,7 @@ from codeagent.runtime.activity import ExecutionActivity
 from codeagent.runtime.execution import RunBudget
 from codeagent.runtime.parallel import Admission
 from codeagent.tools import LoadContextHistoryTool, LoadToolOutputTool, TodoWriteTool, WorkspaceGuard
+from codeagent.web.artifacts import RegisterArtifactTool
 from codeagent.web.questions import WebUserQuestions
 from codeagent.tools.search_code import SearchCodeTool
 
@@ -188,6 +190,7 @@ class WebAgentFactory:
                 allow_memory_write=not plan_mode and not native_worker,
                 memory_max_items=self.env.memory_config.max_loaded_items,
                 workspace_guard=self.workspace_guard,
+                vision_supported=lambda: supports_images(client, self.env.model_id, self.env.input_modalities),
                 changed_files=changed_files,
                 planning_backend=planning_backend,
                 todo_store=todo_store,
@@ -202,6 +205,9 @@ class WebAgentFactory:
                 registry.register(TodoWriteTool(store=todo_store, owner_id=todo_owner))
             registry.register(LoadToolOutputTool(context_config.tool_output_dir))
             registry.register(LoadContextHistoryTool(context_config.transcript_dir))
+            if (root_mode is PromptMode.NORMAL and execution.agent_id == "agent_root"
+                    and not (plan_mode or native_worker)):
+                registry.register(RegisterArtifactTool(self.task_service, self.workspace_guard, event_emitter))
             router = self._mcp_router()
             if self.env.browser_backend == 'builtin':
                 router.register_tools(registry, cancellation_check=cancellation.raise_if_cancelled)
@@ -258,6 +264,7 @@ class WebAgentFactory:
                 allow_memory_write=self.env.memory_config.allow_subagent_write,
                 memory_max_items=self.env.memory_config.max_loaded_items,
                 workspace_guard=self.workspace_guard,
+                vision_supported=lambda: supports_images(client, self.env.model_id, self.env.input_modalities),
                 changed_files=changed_files,
                 planning_backend=PlanningBackend.TODO,
             )

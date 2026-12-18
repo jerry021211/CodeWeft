@@ -201,11 +201,13 @@ def create_app(
     app.state.repository = repo
     app.state.scheduler = scheduler
     app.state.timed_scheduler = timed_scheduler
+    from codeagent.web.artifacts import artifact_router
     from codeagent.web.mobile_link import MobileLink, mobile_router
     from codeagent.web.mobile_workbench import FullWorkbench, workbench_router
     mobile_link = MobileLink(repo, scheduler, workspace_catalog, pairing_dir=data_paths.root / "mobile-link")
     full_workbench = FullWorkbench(mobile_link, app, data_paths.root, session_token)
     mobile_link.workbench = full_workbench
+    app.include_router(artifact_router(repo))
     app.include_router(mobile_router(mobile_link))
     app.include_router(workbench_router(full_workbench))
     app.include_router(schedule_router(repo, workspace_catalog))

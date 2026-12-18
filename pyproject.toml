@@ -13,6 +13,7 @@ dependencies = [
     "httpx>=0.27,<1",
     "langsmith>=0.1.95",
     "mcp>=2,<3",
+    "Pillow>=10",
     "python-dotenv>=1.0",
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-java>=0.23,<0.24",

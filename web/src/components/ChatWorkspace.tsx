@@ -7,6 +7,8 @@ import type { Approval, ApprovalDecision, Message, PlanDocument, PlanningSnapsho
 import type { RunViewState } from "@/store/runStore";
 import { cx, formatTime, isRunActive, statusLabel } from "@/lib/utils";
 import { getRunAnswer } from "@/lib/runAnswer";
+import { runArtifacts } from "@/lib/artifacts";
+import { ArtifactCard, previewComponents } from "@/components/ArtifactCard";
 import { ThinkingProcess } from "@/components/ThinkingProcess";
 import { processAnchors } from "@/lib/conversationProcess";
 import { conversationPlans } from "@/lib/conversationPlans";
@@ -106,6 +108,8 @@ export function ChatWorkspace(props: Props) {
   const runs = useMemo(() => ({ ...props.historyRuns, ...(props.run ? { [props.run.runId]: props.run } : {}) }), [props.historyRuns, props.run]);
   const compactionCount = Object.values(runs).reduce((count, run) => count + run.compactions.length, 0);
   const rootRuns = useMemo(() => Object.fromEntries(Object.entries(runs).map(([id, run]) => [id, rootProcessRun(run)])), [runs]);
+  const artifacts = useMemo(() => Object.fromEntries(Object.entries(runs).map(([id, run]) => [id, runArtifacts(id, run.events)])), [runs]);
+  const currentArtifacts = props.run && artifacts[props.run.runId];
   const plansByRun = useMemo(() => conversationPlans(props.planningSnapshot?.plans), [props.planningSnapshot?.plans]);
   const anchors = useMemo(() => processAnchors(props.messages, [...new Set([...Object.keys(runs), ...Object.keys(plansByRun)])]), [props.messages, runs, plansByRun]);
   const process = (id: string) => <Fragment key={id}>
@@ -115,6 +119,8 @@ export function ChatWorkspace(props: Props) {
     {plansByRun[id]?.map(plan => <PlanMessage key={plan.id} plan={plan}
       current={plan.id === props.planningSnapshot?.state.active_plan_id} busy={busy || props.planBusy}
       error={props.planError} onDecision={props.onPlanDecision} />)}
+    {artifacts[id]?.map((file, index, files) => <ArtifactCard key={file.url} file={file}
+      expand={id === props.run?.runId && index === files.length - 1} />)}
   </Fragment>;
   const hasPlans = Object.keys(plansByRun).length > 0 || Boolean(props.approvals?.length);
   const pendingApprovals = props.approvals?.filter(a => a.status === "pending") ?? [];
@@ -127,7 +133,7 @@ export function ChatWorkspace(props: Props) {
   useEffect(() => {
     if (!following) return;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [props.messages, answer?.text, props.run?.actionOrder.length, compactionCount, following, planPresentationKey, approvalKey]);
+  }, [props.messages, answer?.text, props.run?.actionOrder.length, currentArtifacts?.length, compactionCount, following, planPresentationKey, approvalKey]);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -191,6 +197,7 @@ export function ChatWorkspace(props: Props) {
                 <Fragment key={message.id}>
                   {anchors.before[message.id]?.map(process)}
                   <ChatMessage message={message} actionBusy={busy || props.messageActionBusy}
+                    hasArtifacts={Boolean(message.run_id && artifacts[message.run_id]?.length)}
                     onQuote={() => { props.onDraft(quoteMessage(props.draft, message.content)); inputRef.current?.focus(); }}
                     onFork={props.onForkMessage && message.run_id ? regenerate => props.onForkMessage?.(message, regenerate) : undefined} />
                   {anchors.after[message.id]?.map(process)}
@@ -201,6 +208,7 @@ export function ChatWorkspace(props: Props) {
               {props.historyError && <div className="text-xs text-danger">历史执行记录加载失败，请刷新重试。</div>}
               {answer && (
                 <ChatMessage
+                  hasArtifacts={Boolean(currentArtifacts?.length)}
                   message={{ id: `${props.run?.runId}:stream`, conversation_id: "", role: "assistant", content: answer.text, created_at: props.run?.events.at(-1)?.occurred_at ?? "", status: answer.streaming ? "streaming" : "complete" }}
                 />
               )}
@@ -248,15 +256,18 @@ export function ChatWorkspace(props: Props) {
   );
 }
 
-export const ChatMessage = memo(function ChatMessage({ message, onQuote, onFork, actionBusy }: {
-  message: Message; onQuote?: () => void; onFork?: (regenerate: boolean) => void; actionBusy?: boolean;
+export const ChatMessage = memo(function ChatMessage({ message, onQuote, onFork, actionBusy, hasArtifacts }: {
+  message: Message; onQuote?: () => void; onFork?: (regenerate: boolean) => void; actionBusy?: boolean; hasArtifacts?: boolean;
 }) {
   const user = message.role === "user";
   const attachments = Array.isArray(message.metadata?.attachments) ? message.metadata.attachments as { name: string }[] : [];
   // Action callbacks change with the draft; do not reparse long replies on each keystroke.
   const answer = useMemo(() => message.role === "assistant" ? (
-    <div className="markdown answer-markdown text-ink"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>{message.status === "streaming" && <span className="ml-1 inline-block h-4 w-0.5 animate-pulse bg-accent align-middle motion-reduce:animate-none" />}</div>
-  ) : null, [message.role, message.content, message.status]);
+    <div className="markdown answer-markdown text-ink">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={hasArtifacts || message.status === "streaming" || message.status === "failed" ? undefined : previewComponents}>{message.content}</ReactMarkdown>
+      {message.status === "streaming" && <span className="ml-1 inline-block h-4 w-0.5 animate-pulse bg-accent align-middle motion-reduce:animate-none" />}
+    </div>
+  ) : null, [message.role, message.content, message.status, hasArtifacts]);
   if (message.role === "system") return <div className="mx-auto max-w-lg rounded-full border border-line bg-surface-muted px-3 py-1 text-center text-[10px] text-ink-muted">{message.content}</div>;
   return (
     <article className={cx("flex gap-3", user && "justify-end")}>

@@ -125,6 +125,10 @@ def _sanitize(
     max_string_chars: int,
     depth: int = 0,
 ) -> Any:
+    # Redact at the native block boundary before truncating or stringifying
+    # transport-specific payloads, including small previews below the text cap.
+    if isinstance(value, dict) and value.get("type") in ("image", "input_image", "image_url"):
+        return {"type": value["type"], "redacted": True}
     if depth > DEFAULT_MAX_DEPTH:
         return _limit_text(str(value), max_string_chars)
 

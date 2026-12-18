@@ -40,6 +40,7 @@ from codeagent.web.models import (
     ModelCallRecord,
     RunRecord,
 )
+from codeagent.web.artifacts import ARTIFACT_SCHEMA
 from codeagent.web.plan_storage import PLAN_SCHEMA, PlanStorage
 from codeagent.web.schedule_storage import SCHEDULE_SCHEMA, ScheduleStorage
 
@@ -456,6 +457,7 @@ class SQLiteRepository(PlanStorage, ScheduleStorage):
             self._connection.executescript(schema)
             self._connection.executescript(PLAN_SCHEMA)
             self._connection.executescript(SCHEDULE_SCHEMA)
+            self._connection.executescript(ARTIFACT_SCHEMA)
             columns = {
                 str(row["name"])
                 for row in self._connection.execute(
@@ -2202,6 +2204,7 @@ class SQLiteRepository(PlanStorage, ScheduleStorage):
             types = (
                 "model.started", "model.completed", "model.failed",
                 "tool.requested", "tool.started", "tool.completed", "tool.failed",
+                "artifact.registered",
                 "tool.blocked", "tool.cancelled", "tool.interrupted",
                 "subagent.started", "subagent.completed", "subagent.failed",
                 "collaboration.snapshot", "collaboration.member", "collaboration.check",

@@ -45,6 +45,9 @@ class Tool(Protocol):
 class ToolOutput(str):
     """String-compatible result carrying execution facts before text projection."""
 
+    # Only image-producing results add this field to their execution metadata.
+    image_block: dict[str, Any] | None = None
+
     def __deepcopy__(self, memo):
         from copy import deepcopy
         result = ToolOutput(str(self))

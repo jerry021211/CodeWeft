@@ -30,6 +30,16 @@ def models_url(base_url: str, *, protocol: str = "anthropic") -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
+def supports_images(client, model: str, configured: tuple[str, ...] | None) -> bool:
+    """Use explicit input settings first, then the active provider's model metadata."""
+    if configured is not None:
+        return "image" in configured
+    resolve = getattr(client, "get_model_window", None)
+    metadata = resolve(model) if callable(resolve) else None
+    inputs = metadata.get("input_modalities") if isinstance(metadata, dict) else None
+    return isinstance(inputs, (list, tuple)) and "image" in inputs
+
+
 class ModelWindowCache:
     def __init__(self, *, clock=time.monotonic, get=httpx.get) -> None:
         self._clock = clock
@@ -83,6 +93,13 @@ class ModelWindowCache:
                                       "context_window_model": row["id"]}
                         else:
                             result = unknown("missing_window" if row is not None else "model_not_found")
+                        # Context aliases do not establish input capabilities.
+                        if row is not None and row["id"] == model:
+                            inputs = row.get("input_modalities")
+                            if inputs is None and isinstance(row.get("modalities"), dict):
+                                inputs = row["modalities"].get("input")
+                            if isinstance(inputs, list) and all(isinstance(item, str) for item in inputs):
+                                result["input_modalities"] = tuple(inputs)
                         effort = row.get("effort") if row is not None else None
                         levels = effort.get("supported_levels") if isinstance(effort, dict) else None
                         if (isinstance(levels, list) and levels

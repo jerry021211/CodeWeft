@@ -20,6 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from codeagent.models import ModelClient
+from codeagent.multimodal import MAX_ATTACHMENTS
 from codeagent.context import ContextManager, HistoryObserver
 from codeagent.cvm import CvmConfig
 from codeagent.cvm.contract import ApprovedPlan, ContractUpdate
@@ -665,6 +666,9 @@ class Agent:
             self._sync_runtime_reminder("date", today, canonical)
         resolve_window = getattr(self.client, "get_model_window", None)
         model_window = resolve_window(kwargs["model"]) if callable(resolve_window) else None
+        if kwargs["model"] != self.config.model:
+            # Recovery may change providers or models without image support.
+            self.context.pending_images.clear()
         resolve_cache = getattr(self.client, "get_cache_capabilities", None)
         cache_capabilities = resolve_cache(kwargs["model"]) if callable(resolve_cache) else None
         self._check_cancelled()
@@ -735,6 +739,9 @@ class Agent:
             response = self._loop_guard.budget.invoke(self.client, **kwargs)
         else:
             response = self.client.create_message(**kwargs)
+        if self.context.pending_images:
+            self.context.pending_images.clear()
+            self._request_reasons.append("tool_image_consumed")
         self.hooks.notify('ModelRequestCompleted', kwargs['messages'])
         usage = getattr(response, "usage", None)
         if usage is not None and usage.available:
@@ -851,12 +858,15 @@ class Agent:
                 outputs = self.context.finalize_tool_results(tool_uses, [item["content"] for item in results])
                 if len(outputs) != len(results):
                     raise ValueError("工具结果格式化数量不匹配")
-                for result, output in zip(results, outputs):
+                for tool, result, output in zip(tool_uses, results, outputs):
+                    image = getattr(output, "image_block", None)
+                    if tool.name == "read_image" and image and not result.get("is_error") and primary is None:
+                        self.context.pending_images[tool.id] = image
                     # History retains the bounded page and facts, not render
                     # closures that could keep a complete remote payload alive.
                     saved = ToolOutput(str(output))
                     saved.__dict__.update({key: value for key, value in getattr(output, '__dict__', {}).items()
-                                           if key not in {'archive', 'page_renderer', 'original_payload', 'source_text', 'read_batch',
+                                           if key not in {'image_block', 'archive', 'page_renderer', 'original_payload', 'source_text', 'read_batch',
                                                           'feedback', 'context_feedback', 'guard_feedback'}})
                     result["content"] = saved
             except Exception as exc:
@@ -900,15 +910,24 @@ class Agent:
             return self.hooks.decide("PreToolUse", tool)
 
     def _dispatch_tools(self, calls, results, executions):
+        image_count = 0
         for kind, indices in batches(calls, self._parallel_kind, self.config.parallel.max_tools):
             if kind:
                 self._execute_parallel(kind, indices, calls, results, executions)
             else:
                 index = indices[0]
+                if calls[index].name == "read_image" and image_count >= MAX_ATTACHMENTS:
+                    results[index]["content"] = ToolOutput(
+                        f"Error: at most {MAX_ATTACHMENTS} image previews per batch.", status="error",
+                    )
+                    executions[index]["status"] = "error"
+                    continue
                 if calls[index].name not in {"subagent_result", "subagent_cancel"}:
                     if self._subagent_runtime is not None:
                         self._subagent_runtime.collect(wait=True)
                 self._execute_single(calls[index], results[index], executions[index])
+                if getattr(results[index]["content"], "image_block", None):
+                    image_count += 1
 
     def _execute_single(self, tool, result, execution):
         self._check_execution()

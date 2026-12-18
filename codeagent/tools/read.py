@@ -1,10 +1,12 @@
 """Versioned, bounded, continuous source-file pages."""
 from __future__ import annotations
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import io
 import json
 import os
+import stat
 from pathlib import Path
 from codeagent.tools.base import ToolDefinition, ToolOutput, parameter_error
 from codeagent.tools.output_limits import READ_BODY_CHARS, READ_SOURCE_LINES, RESULT_METADATA_CHARS
@@ -13,8 +15,51 @@ from codeagent.tools.workspace import WorkspaceGuard
 PAGE_MARKER = '[read_file page] '
 
 
+def _binary_error(image=False):
+    hint = ' Use read_image for local PNG, JPEG, GIF or WebP images.' if image else ''
+    return ToolOutput('Error: read_file requires UTF-8 text; binary or unsupported encoding.' + hint,
+                      status='error', outcome='binary_file')
+
+
 def _stamp(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+class SnapshotTooLarge(ValueError):
+    pass
+
+
+class SnapshotChanged(ValueError):
+    pass
+
+
+def read_workspace_snapshot(
+    guard: WorkspaceGuard, file_path: str, *, max_bytes: int, check_path: Callable[[Path], None] | None = None,
+) -> tuple[Path, bytes]:
+    """Capture bounded bytes for native images and downloadable files."""
+    # Reject Windows device paths, alternate streams and other drives before
+    # resolving a path could contact an external network share.
+    drive, tail = os.path.splitdrive(file_path)
+    if os.name == "nt" and ((drive and os.path.normcase(drive) != os.path.normcase(guard.root.drive)) or ":" in tail):
+        raise ValueError("Select a regular workspace file.")
+    path = guard.resolve(file_path)
+    if check_path:
+        check_path(path)
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Select a regular file without hard links.")
+    if info.st_size > max_bytes:
+        raise SnapshotTooLarge(f"File exceeds the {max_bytes // (1024 * 1024)} MiB limit.")
+    with path.open("rb") as handle:
+        before = _stamp(os.fstat(handle.fileno()))
+        if _stamp(info)[:4] != before[:4]:
+            raise SnapshotChanged("File changed before reading.")
+        data = handle.read(info.st_size + 1)
+        after = _stamp(os.fstat(handle.fileno()))
+    saved = guard.resolve(file_path).stat()
+    if len(data) != info.st_size or before != after or saved.st_nlink != 1 or _stamp(info) != _stamp(saved):
+        raise SnapshotChanged("File changed during reading. Retry after saving it.")
+    return path, data
 
 
 def _hash(handle):
@@ -202,7 +247,7 @@ def _read_feedback(output, feedback):
 class ReadFileTool:
     definition: ToolDefinition = ToolDefinition(
         name='read_file', effect='read', reentrant=True,
-        description=(f'读取连续原文，正文最多{READ_BODY_CHARS}字符（含行号），最多{READ_SOURCE_LINES}行。续读使用next_offset/next_char_offset，'
+        description=(f'读取 UTF-8 文本，正文最多{READ_BODY_CHARS}字符（含行号），最多{READ_SOURCE_LINES}行。续读使用next_offset/next_char_offset，'
                      'file_path读取单文件；file_paths一次读取1至5个已知相关文件，二者仅选一个。批量正文共享字符预算，每个文件分别保留行号和续读信息。'
                      '并必须携带上一页source_version作为expected_version；版本变化后重新定位。'
                      '行内偏移按解码字符计（含原换行），结束位置为排他边界。引用代码时去掉显示行号并使用实际行号。'
@@ -249,14 +294,23 @@ class ReadFileTool:
             path_before = _stamp(path.stat())
             with path.open('rb') as handle:
                 before = _stamp(os.fstat(handle.fileno()))
+                # Check signatures before hashing or decoding, independent of the file name.
+                head = handle.read(8192)
+                if (head.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
+                        or head.startswith(b'RIFF') and head[8:12] == b'WEBP'):
+                    return _binary_error(image=True)
+                if b'\x00' in head or head.startswith((b'%PDF-', b'PK\x03\x04', b'PK\x05\x06')):
+                    return _binary_error()
                 digest = _hash(handle)
                 version = hashlib.sha256(json.dumps([path_before, digest]).encode()).hexdigest()
                 if expected_version is not None and expected_version != version:
                     return ToolOutput('Error: file changed (source_version mismatch); relocate and restart reading.', status='error', outcome='source_changed')
                 handle.seek(0)
-                stream = io.TextIOWrapper(handle, encoding='utf-8', errors='replace', newline='')
+                stream = io.TextIOWrapper(handle, encoding='utf-8', newline='')
                 try:
                     page = _page(stream, offset=offset, char_offset=char_offset, limit=limit, body_limit=READ_BODY_CHARS)
+                    if '\x00' in page[1]:
+                        return _binary_error()
                 finally:
                     stream.detach()
                 final_digest = _hash(handle)
@@ -272,5 +326,7 @@ class ReadFileTool:
                             offset=offset, limit=limit, char_offset=char_offset, force_full=force_full)
             return _output(page, version=version, snapshot=snapshot, requested_offset=offset,
                            requested_char_offset=char_offset, requested_limit=limit)
+        except UnicodeDecodeError:
+            return _binary_error()
         except Exception as exc:
             return ToolOutput(f'Error: {exc}', status='error')

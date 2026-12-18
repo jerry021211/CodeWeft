@@ -73,8 +73,12 @@ class ContextManager:
         self.cancellation_check: Callable[[], None] | None = None
         self.last_compaction: dict[str, Any] = {"status": "no_work", "reason": "not_started"}
         self.last_read_projection: dict[str, int] = {}
+        # Pending previews are request-local. Never checkpoint them or embed
+        # their bytes in text, tool output archives or canonical messages.
+        self.pending_images: dict[str, dict[str, Any]] = {}
 
     def begin_turn(self, message_count: int) -> None:
+        self.pending_images.clear()
         self.state.current_turn_start = message_count
         self.state.peak_request_prompt_tokens = 0
         self.reset_reactive_retries()
@@ -136,8 +140,29 @@ class ContextManager:
         self.last_read_projection = {"read_reference_count": 0, "read_reference_chars_saved": 0}
         if self.config.read_reference_enabled:
             projected, self.last_read_projection = project_read_references(projected, self.state.read_references)
+        if self.pending_images:
+            projected = self._with_pending_images(projected)
         validate_tool_history(projected)
         return projected
+
+    def _with_pending_images(self, messages: list[Message]) -> list[Message]:
+        # Runtime reminders can follow the tool batch. All tool results must
+        # precede native image blocks in the same user message.
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message["role"] == "assistant":
+                break
+            blocks = message.get("content")
+            if not isinstance(blocks, list):
+                continue
+            images = [self.pending_images[block["tool_use_id"]] for block in blocks
+                      if isinstance(block, dict) and block.get("type") == "tool_result"
+                      and not block.get("is_error") and block.get("tool_use_id") in self.pending_images]
+            if images:
+                view = list(messages)
+                view[index] = {**message, "content": [*blocks, *images]}
+                return view
+        return messages
 
     def _view_key(self) -> str:
         return fingerprint({"summary_revision": self.state.summary_revision,

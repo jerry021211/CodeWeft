@@ -33,6 +33,7 @@ from codeagent.memory import (
     MemoryAccessPolicy,
     MemoryWriteBlocked,
 )
+from codeagent.model_metadata import supports_images
 from codeagent.permissions import CliPermissionBroker, PermissionPolicy
 from codeagent.runtime import RuntimeDataPaths
 from codeagent.runtime.execution import is_execution_failure
@@ -205,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         web_search_config=env.web_search_config,
         lsp_config=env.lsp_config,
         workspace_guard=WorkspaceGuard(workspace),
+        vision_supported=lambda: supports_images(client, env.model_id, env.input_modalities),
         code_search_tool=SearchCodeTool(
             workspace, data_paths.code_index_dir(workspace), client=client, model=env.model_id,
             embedding_config=env.embedding_config,
@@ -264,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             env,
             context_root,
             permission_broker=permission_broker,
+            client=client,
         ),
         subagent_log=print,
         skill_catalog=skill_catalog,
@@ -358,6 +361,7 @@ def create_default_subagent_environment(
     env: EnvironmentConfig,
     context_root: Path,
     permission_broker: CliPermissionBroker | None = None,
+    client=None,
 ):
     todo_store = TodoStore()
     subagent_root = context_root / "subagents" / uuid4().hex
@@ -370,6 +374,7 @@ def create_default_subagent_environment(
         web_search_config=env.web_search_config,
         lsp_config=env.lsp_config,
         workspace_guard=WorkspaceGuard(workspace),
+        vision_supported=lambda: supports_images(client, env.model_id, env.input_modalities),
         code_search_tool=SearchCodeTool(workspace, RuntimeDataPaths(env.data_dir).code_index_dir(workspace),
                                         embedding_config=env.embedding_config),
         todo_store=todo_store,

@@ -8,6 +8,7 @@
 | --- | --- |
 | 安装、启动并完成第一个任务 | [README](../README.md) |
 | 使用 Web、CLI、Python SDK、附件和工具 | [使用指南](usage-guide.md) |
+| 查看工作区图片，预览和下载生成的文件 | [工作区图片与文件交付](artifacts.md) |
 | 接入模型，配置协议、推理、语音和向量服务 | [模型服务](model-services.md) |
 | 先调查、提交方案，再批准执行 | [规划模式](plan-mode.md) |
 | 委派子任务，执行依赖计划，查看验证与恢复结果 | [多 Agent 协作](collaboration.md) |
